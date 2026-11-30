@@ -18,14 +18,18 @@ If you like the port, you can support me on Patreon: **[patreon.com/VinTeRuS](ht
 - Touch controls change with the situation (on foot, in a car, in menus) and hide during videos, with gas/brake
   buttons in a car and optional gyro aiming. Gamepads work (Xbox, PlayStation and other Android pads), and a
   USB/Bluetooth mouse can turn the camera freely ("Mouse capture").
-- Settings (gear button): resolution, texture quality, FPS limit, game graphics preset, battery saver, button size
-  and opacity, button labels, vibration, camera speed, invert Y, aim hold/toggle, gyro aim, screen 16:9 or stretched,
-  cloth physics, mouse capture, interface language, game language (English by default
+- Settings (gear button, four tabs): resolution, texture quality, FPS limit, game graphics preset, battery saver,
+  button size and opacity, button labels, vibration, camera speed, invert Y, aim hold/toggle, gyro aim, car steering
+  with a stick or two buttons, screen 16:9 or stretched, cloth physics, mouse capture, GPU driver, renderer (standard or for old GPUs),
+  interface language, game language (English by default
   when the English text and speech, an English install's `pc/sds_en`, are there; Russian otherwise), voice (English speech with Russian text: the
   fan pack's `sds_ru` copied as `pc/sds_ru_en`). The DLC episodes keep the language of their own files.
 - Developed on a Pixel 6 (Mali-G78); players run it on many Adreno and Mali phones. On Adreno the bundled Turnip
-  driver (Mesa) is used; old Mali drivers (1.3.219, e.g. Mali-G57/G68/G715) get workarounds for their texture bugs.
-- Needs Vulkan 1.3: Mali GPUs whose driver only has Vulkan 1.1 can't run it.
+  driver (Mesa) is used. Old Mali drivers (r38, Vulkan 1.3.219, e.g. Mali-G57/G68/G715) switch to DXVK 1.9.2 by
+  themselves from the second start (DXVK 2 draws garbage there).
+- Phones whose driver only has Vulkan 1.1 or 1.2 (older Mali, PowerVR) run with DXVK 1.9.2, which the APK also
+  carries. A custom Vulkan driver (PanVK for Mali, a Turnip build for Adreno) can be loaded in the gear menu →
+  System → GPU driver, as a `.so` or a driver `.zip`.
 - Known problems: heavy scenes (the city at night, big fights) drop frames; rare 1-2 s freezes on some Mali phones;
   no multiplayer yet.
 
@@ -49,8 +53,10 @@ both the CPU and the GPU are at their limit.
 Most settings are in the gear menu. A few more go into `Android/data/com.mafia2re.game/files/mafia2re.ini`:
 
 - `vulkan_driver = system`: on Adreno, the phone's own Vulkan driver instead of the bundled Turnip.
-- `turnip_debug = 0`: Adreno 8xx back to Turnip's faster GMEM mode (may show broken graphics on some 8xx);
-  `turnip_debug = noubwc`: if screen recordings or screenshots show garbage.
+- `turnip_debug = 0`: Adreno 8xx back to Turnip's faster GMEM mode (Adreno 840 uses it by default; may show broken
+  graphics on other 8xx); `turnip_debug = noubwc`: if screen recordings or screenshots show garbage.
+- `lod_distance = N`: detail distance in percent of the graphics preset's (default 90 on phones, 100 = the game's).
+- `input_log = 1`: logs each second the mouse and gamepad input the game received (for camera or aiming bugs).
 - `city_density = N`: ambient cars around the player in percent (default by the graphics preset: 50/75/100).
 - `dxvk_config = dxvk.numCompilerThreads = 4`: fewer shader compiler threads.
 

@@ -1,0 +1,15 @@
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java	2026-11-30 11:28:43.307085062 +0200
++++ b/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java	2026-11-30 11:28:43.325025794 +0200
+@@ -874,6 +874,12 @@
+                     }
+                 }
+ 
++                // Already in fullscreen mode and asked for it again (SDL does that on every resume): the surface keeps
++                // its size, so no surfaceChanged comes and the wait would only freeze the game for 500 ms.
++                if (data instanceof Integer && (Integer) data == 1 && SDLActivity.mFullscreenModeActive) {
++                    bShouldWait = false;
++                }
++
+                 if (bShouldWait && (SDLActivity.getContext() != null)) {
+                     // We'll wait for the surfaceChanged() method, which will notify us
+                     // when called.  That way, we know our current size is really the

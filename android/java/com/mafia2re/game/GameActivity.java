@@ -26,8 +26,39 @@ public class GameActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         boolean v80 = new java.io.File(getApplicationInfo().nativeLibraryDir, "libmain_v80.so").exists();
-        if (!modernCpu() && v80) return new String[] {"SDL2", "dxvk_d3d9", "main_v80"};
-        return new String[] {"SDL2", "dxvk_d3d9", "main"};
+        String dxvk = vulkan11Only() ? "dxvk_d3d9_19" : "dxvk_d3d9";
+        if (!modernCpu() && v80) return new String[] {"SDL2", dxvk, "main_v80"};
+        return new String[] {"SDL2", dxvk, "main"};
+    }
+
+    /**
+     * DXVK 2.x needs Vulkan 1.3. Where the system driver has less (older Mali, PowerVR) the APK's libdxvk_d3d9_19.so
+     * (DXVK 1.9.2, Vulkan 1.1, soname libdxvk_d3d9.so, so libmain links to it) is loaded instead. Not on Adreno, where
+     * the bundled Turnip brings Vulkan 1.3, nor with the user's own driver (PanVK, Turnip) from the launcher.
+     */
+    private boolean vulkan11Only() {
+        if (!new java.io.File(getApplicationInfo().nativeLibraryDir, "libdxvk_d3d9_19.so").exists()) return false;
+        // mafia2re.ini (gear menu → System → DXVK): 0/auto (default), 19 or 1.9, 2
+        String forced = iniValue("dxvk_version");
+        if (forced.equals("2")) return false;
+        // vulkan_driver.cpp leaves dxvk19_auto where ARM's driver is r38 or older (DXVK 2.x draws garbage there)
+        java.io.File ext = getExternalFilesDir(null);
+        boolean oldArm = ext != null && new java.io.File(ext, "dxvk19_auto").exists();
+        if (!forced.equals("19") && !forced.equals("1.9") && !(oldArm && Os.getenv("MAFIA2RE_CUSTOM_DRIVER") == null)) {
+            if (new java.io.File("/dev/kgsl-3d0").exists() || Os.getenv("MAFIA2RE_CUSTOM_DRIVER") != null) return false;
+            android.content.pm.PackageManager pm = getPackageManager();
+            // 0x403000 = Vulkan 1.3; a phone without the feature at all has no Vulkan the game could use anyway
+            if (!pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x401000)
+                    || pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x403000)) {
+                return false;
+            }
+        }
+        try {
+            Os.setenv("MAFIA2RE_DXVK19", "1", true);
+        } catch (ErrnoException e) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -48,6 +79,86 @@ public class GameActivity extends SDLActivity {
             return false;
         }
         return cores > 0;
+    }
+
+    /** A value from mafia2re.ini (the native side reads the same file), "" when unset. */
+    private String iniValue(String key) {
+        java.io.File dir = getExternalFilesDir(null);
+        if (dir == null) return "";
+        try (BufferedReader r = new BufferedReader(new FileReader(new java.io.File(dir, "mafia2re.ini")))) {
+            for (String line; (line = r.readLine()) != null;) {
+                line = line.split("[#;]", 2)[0];
+                int eq = line.indexOf('=');
+                if (eq > 0 && line.substring(0, eq).trim().equals(key)) return line.substring(eq + 1).trim();
+            }
+        } catch (IOException e) {
+            // no ini: defaults
+        }
+        return "";
+    }
+
+    private static final int PICK_DRIVER = 7;
+    private TouchControls controls;
+
+    /** The user's Vulkan driver in Android/data/<package>/files/driver/ (SetupActivity installs it), or null. */
+    java.io.File customDriver() {
+        java.io.File base = getExternalFilesDir(null);
+        java.io.File[] found = base == null ? null
+                : new java.io.File(base, "driver").listFiles((d, name) -> name.endsWith(".so"));
+        return found == null || found.length == 0 ? null : found[0];
+    }
+
+    /** Settings panel: a custom GPU driver (PanVK for Mali, a Turnip build) as a .so or a driver pack .zip holding one. */
+    void pickDriver() {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, PICK_DRIVER);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No file picker on this phone", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, android.content.Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_DRIVER || result != RESULT_OK || data == null || data.getData() == null) return;
+        java.io.File dir = new java.io.File(getExternalFilesDir(null), "driver");
+        dir.mkdirs();
+        java.io.File dest = new java.io.File(dir, "custom.so"), tmp = new java.io.File(dir, "custom.tmp");
+        boolean ok = false;
+        try (java.io.InputStream raw = getContentResolver().openInputStream(data.getData());
+             java.io.BufferedInputStream in = new java.io.BufferedInputStream(raw)) {
+            in.mark(4);
+            byte[] magic = new byte[4];
+            int n = in.read(magic);
+            in.reset();
+            java.io.InputStream src = in;
+            if (n == 4 && magic[0] == 'P' && magic[1] == 'K') {  // a zip: its first .so
+                java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(in);
+                java.util.zip.ZipEntry e;
+                while ((e = zip.getNextEntry()) != null && !(e.getName().endsWith(".so") && !e.isDirectory())) {}
+                src = e == null ? null : zip;
+            } else if (!(n == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F')) {
+                src = null;
+            }
+            if (src != null) {
+                try (java.io.OutputStream out = new java.io.FileOutputStream(tmp)) {
+                    byte[] buf = new byte[1 << 16];
+                    for (int k; (k = src.read(buf)) > 0;) out.write(buf, 0, k);
+                }
+                java.io.File old = customDriver();
+                if (old != null) old.delete();
+                ok = tmp.renameTo(dest);
+            }
+        } catch (IOException | SecurityException e) {
+            ok = false;
+        }
+        tmp.delete();
+        if (ok && controls != null) controls.driverChanged();
+        Toast.makeText(this, ok ? "GPU driver installed: restart the game to use it"
+                : "Not a Vulkan driver (.so) or a .zip with one", Toast.LENGTH_LONG).show();
     }
 
     @Override
@@ -104,7 +215,8 @@ public class GameActivity extends SDLActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);  // no dimming while playing
         pickRefreshRate();
         // On-screen controls above SDL's surface; they feed SDL keyboard and mouse input.
-        addContentView(new TouchControls(this), new ViewGroup.LayoutParams(
+        controls = new TouchControls(this);
+        addContentView(controls, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // The author's credit: on start, and small in a corner for the whole game (it lets touches through).
         Toast.makeText(this, SetupActivity.CREDIT, Toast.LENGTH_LONG).show();

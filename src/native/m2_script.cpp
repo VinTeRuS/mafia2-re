@@ -157,6 +157,7 @@ static void ApplyCityDensity() {
 
 // The main thread's game tick: no Lua on the stack here, so a chunk can run on the main state.
 extern "C" void Hook_GameTick(Ctx* c) {
+    if (!t_tick_thread) native::SetGameTickThread();  // watchdog.cpp: the thread a freeze is looked for on
     t_tick_thread = true;
     uint64_t frame = g_frames.load(std::memory_order_relaxed);
     if (frame < g_next_check || t_inside) return;
@@ -190,7 +191,9 @@ extern "C" void Hook_GameTick(Ctx* c) {
         t_inside = true;
         for (int i = 0; i < s_ncand && !s_good; ++i) {
             const Cand& k = s_cands[i];
-            if (frame - k.since < 300 || MainThread(k.L) != k.L) continue;
+            // Only the state running on this thread now is surely alive: a freed one can still look alive (its memory
+            // not reused yet), and calling Lua in it crashed on a mission change (#49).
+            if (frame - k.since < 300 || k.L != L) continue;
             if (UpdateState(c, k.L, false) & 1) {
                 s_good = k.L;
                 Log("lua: player found in state %08x", s_good);
@@ -200,6 +203,10 @@ extern "C" void Hook_GameTick(Ctx* c) {
     }
     if (!s_good) {
         g_state.store(0, std::memory_order_relaxed);
+        return;
+    }
+    if (s_good != L) {  // not the state running now: try again next frame rather than call into one that may be gone
+        g_next_check = frame + 1;
         return;
     }
     g_L = s_good;

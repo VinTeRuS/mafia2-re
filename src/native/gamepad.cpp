@@ -3,8 +3,10 @@
 #include <set>
 #include <SDL2/SDL.h>
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 #include "guest.h"
 
@@ -17,6 +19,13 @@ constexpr uint32_t kNotConnected = 1167;  // ERROR_DEVICE_NOT_CONNECTED
 std::mutex g_mutex;
 SDL_GameController* g_pads[4] = {};
 uint32_t g_packet = 0;
+
+// autoplay's virtual pad in slot 0 (`pad lt 255`, `pad ry -8000`...): pad input on the PC test rig (#34 #52)
+bool g_fake_on = false;
+uint16_t g_fake_buttons = 0;
+uint8_t g_fake_lt = 0, g_fake_rt = 0;
+int16_t g_fake_axes[4] = {};  // lx ly rx ry, XInput signs (up is positive)
+bool Fake(uint32_t index) { return g_fake_on && index == 0; }
 
 // Fills free slots with controllers that are not assigned yet and drops detached ones.
 SDL_GameController* Pad(uint32_t index) {
@@ -66,6 +75,16 @@ void x_XInputGetState(Ctx* c) {
     // XINPUT_STATE: dwPacketNumber, XINPUT_GAMEPAD {wButtons, bLeftTrigger, bRightTrigger, sThumbLX, sThumbLY,
     // sThumbRX, sThumbRY}
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (Fake(Arg(c, 0))) {
+        uint32_t s = Arg(c, 1);
+        W32(s, ++g_packet);
+        W16(s + 4, g_fake_buttons);
+        W8(s + 6, g_fake_lt);
+        W8(s + 7, g_fake_rt);
+        for (int i = 0; i < 4; ++i) W16(s + 8 + 2 * i, uint16_t(g_fake_axes[i]));
+        Return(c, 0, 2);
+        return;
+    }
     SDL_GameController* p = Pad(Arg(c, 0));
     if (!p) {
         Return(c, kNotConnected, 2);
@@ -96,12 +115,32 @@ void x_XInputGetState(Ctx* c) {
     W16(s + 10, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTY, true)));
     W16(s + 12, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_RIGHTX, false)));
     W16(s + 14, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_RIGHTY, true)));
+    // input_log = 1: the range of the triggers and the right stick each second (camera jumps while aiming, #34 #52)
+    static const bool log = SettingInt("input_log", 0) != 0;
+    if (log) {
+        static int lo[4] = {255, 255, 32767, 32767}, hi[4] = {0, 0, -32768, -32768};
+        static uint32_t since = 0;
+        int v[4] = {R8(s + 6), R8(s + 7), int16_t(R16(s + 12)), int16_t(R16(s + 14))};
+        for (int i = 0; i < 4; ++i) lo[i] = std::min(lo[i], v[i]), hi[i] = std::max(hi[i], v[i]);
+        uint32_t now = SDL_GetTicks();
+        if (now - since >= 1000) {
+            if (hi[0] || hi[1] || lo[2] < -3000 || hi[2] > 3000 || lo[3] < -3000 || hi[3] > 3000)
+                Log("input: pad in 1 s: LT %d..%d RT %d..%d RX %d..%d RY %d..%d", lo[0], hi[0], lo[1], hi[1], lo[2],
+                    hi[2], lo[3], hi[3]);
+            for (int i = 0; i < 4; ++i) lo[i] = i < 2 ? 255 : 32767, hi[i] = i < 2 ? 0 : -32768;
+            since = now;
+        }
+    }
     Return(c, 0, 2);
 }
 
 void x_XInputSetState(Ctx* c) {
     // XINPUT_VIBRATION: wLeftMotorSpeed, wRightMotorSpeed
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (Fake(Arg(c, 0))) {
+        Return(c, 0, 2);
+        return;
+    }
     SDL_GameController* p = Pad(Arg(c, 0));
     if (!p) {
         Return(c, kNotConnected, 2);
@@ -114,7 +153,7 @@ void x_XInputSetState(Ctx* c) {
 void x_XInputGetCapabilities(Ctx* c) {
     // XINPUT_CAPABILITIES: Type, SubType, Flags, XINPUT_GAMEPAD Gamepad, XINPUT_VIBRATION Vibration
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!Pad(Arg(c, 0))) {
+    if (!Fake(Arg(c, 0)) && !Pad(Arg(c, 0))) {
         Return(c, kNotConnected, 3);
         return;
     }
@@ -141,5 +180,20 @@ const ImportDef kXInput[] = {
 ImportRegistrar g_xinput(kXInput);
 
 }  // namespace
+
+// autoplay: `pad <field> <value>`; field = on, lt, rt, lx, ly, rx, ry, buttons (XINPUT bits).
+void FakePad(const std::string& field, int v) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_fake_on = true;
+    if (field == "off") g_fake_on = false;
+    else if (field == "lt") g_fake_lt = uint8_t(v);
+    else if (field == "rt") g_fake_rt = uint8_t(v);
+    else if (field == "buttons") g_fake_buttons = uint16_t(v);
+    else if (field == "lx") g_fake_axes[0] = int16_t(v);
+    else if (field == "ly") g_fake_axes[1] = int16_t(v);
+    else if (field == "rx") g_fake_axes[2] = int16_t(v);
+    else if (field == "ry") g_fake_axes[3] = int16_t(v);
+    Log("autoplay: pad %s %d", field.c_str(), v);
+}
 
 }  // namespace native

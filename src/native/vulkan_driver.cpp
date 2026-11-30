@@ -47,8 +47,22 @@ uint32_t SystemDriverApi(std::string& device) {
     auto gipa = lib ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr")) : nullptr;
     if (!gipa) return 0;
     std::string report;
-    uint32_t api = 0;
-    device = ProbeDevice(gipa, "system driver", report, &api);
+    uint32_t api = 0, version = 0, vendor = 0;
+    VkDriverId id{};
+    device = ProbeDevice(gipa, "system driver", report, &api, &id, &version, &vendor);
+    // ARM's driver r38 and older (Mali-G57/G68/G715 with driver 09801000: #10 #36 #7 #15) draws DXVK 2.x's 3D and
+    // textures as garbage with no error, while r49+ is fine. GameActivity's auto mode reads this file at the next
+    // start and loads DXVK 1.9.2 there (gear menu → System → DXVK = 2 overrides it).
+    const bool old_arm = vendor == 0x13b5 && !device.empty() && VK_API_VERSION_MAJOR(version) <= 38 &&
+                         id != VK_DRIVER_ID_MESA_PANVK;
+    if (old_arm && access("dxvk19_failed", F_OK) != 0) {  // DXVK 1.9.2 crashed here before: auto stays on 2.x
+        if (FILE* f = fopen("dxvk19_auto", "w")) {
+            fprintf(f, "%s driver %08x\n", device.c_str(), version);
+            fclose(f);
+        }
+    } else {
+        unlink("dxvk19_auto");
+    }
     Log("%s", report.c_str());
     return device.empty() ? 0 : api;
 }
@@ -92,18 +106,30 @@ void LogSystemExtensions() {
     if (destroy) destroy(instance, nullptr);
 }
 
+// GameActivity loads DXVK 1.9.2 instead of 2.x (MAFIA2RE_DXVK19=1) where the system driver has only Vulkan 1.1/1.2.
+bool Dxvk19() { return getenv("MAFIA2RE_DXVK19") != nullptr; }
+// A DXVK 1.9.2 run that has not reached frame 300 yet: a crash before that turns the automatic choice off for good
+// (dxvk19_failed), so an old Mali that cannot run it is not locked out of the game, which only shows DXVK 2's menu.
+bool g_dxvk19_pending = false;
+
 void LogSystemDevice() {
     std::string device;
     uint32_t api = SystemDriverApi(device);
-    if (!device.empty() && api < VK_API_VERSION_1_3) {
+    if (Dxvk19()) {
+        Log("vulkan: DXVK 1.9.2 (Vulkan 1.1 build)");
+        g_dxvk19_pending = true;
+    }
+    if (!device.empty() && api < (Dxvk19() ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3)) {
         LogSystemExtensions();
         const bool adreno = access("/dev/kgsl-3d0", F_OK) == 0;
+        const bool custom = getenv("MAFIA2RE_CUSTOM_DRIVER") != nullptr;
         char msg[512];
         snprintf(msg, sizeof(msg),
-                 "The GPU driver of this phone (%s) supports Vulkan %u.%u, and the game needs Vulkan 1.3. %s",
-                 device.c_str(), VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api),
-                 adreno ? "The bundled Turnip driver did not work on this GPU either."
-                        : "A system update may bring a newer driver.");
+                 "The GPU driver of this phone (%s) supports Vulkan %u.%u, and the game needs Vulkan %s. %s",
+                 device.c_str(), VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), Dxvk19() ? "1.1" : "1.3",
+                 custom   ? "The custom GPU driver did not work either (remove it in the launcher's GPU driver screen)."
+                 : adreno ? "The bundled Turnip driver did not work on this GPU either."
+                          : "A system update may bring a newer driver, or load a custom one (PanVK) in the launcher.");
         StartupFailure(msg);
     }
 }
@@ -231,6 +257,7 @@ std::string FailedBefore() {
 void VulkanDriverAbandon() { g_turnip_pending = false; }
 
 void VulkanDriverConfirm() {
+    g_dxvk19_pending = false;
     if (!g_turnip_pending) return;
     g_turnip_pending = false;
     Log("vulkan: Turnip startup ok");
@@ -238,6 +265,11 @@ void VulkanDriverConfirm() {
 
 // From the crash handler: only open/write/close.
 void VulkanDriverCrashed() {
+    if (g_dxvk19_pending) {  // async-signal context: only open/write/unlink
+        unlink("dxvk19_auto");
+        int f = open("dxvk19_failed", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (f >= 0) close(f);
+    }
     if (!g_turnip_pending) return;
     int fd = open(kFailed, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
@@ -250,7 +282,10 @@ void VulkanDriverCrashed() {
 void SelectVulkanDriver() {
     const std::string mode = Setting("vulkan_driver", "auto");
     const bool adreno = access("/dev/kgsl-3d0", F_OK) == 0;  // Qualcomm's GPU kernel driver
-    if (mode == "system" || (mode == "auto" && !adreno)) {
+    // The user's driver from the launcher (Turnip, or PanVK on a Mali) is tried on any GPU; the bundled Turnip only on Adreno.
+    const char* custom = getenv("MAFIA2RE_CUSTOM_DRIVER");
+    if (custom && access(custom, R_OK) != 0) custom = nullptr;
+    if (mode == "system" || (mode == "auto" && !adreno && !custom)) {
         LogSystemDevice();
         return;
     }
@@ -280,7 +315,10 @@ void SelectVulkanDriver() {
     // turnip_debug in mafia2re.ini, on any Adreno: 0 = none (8xx: GMEM again, faster; fine on an Adreno 840, #8);
     // noubwc = no compression (screen recordings and screenshots of Turnip's frames showed garbage, #31; costs GPU).
     const bool a8xx = model.rfind("Adreno8", 0) == 0;
-    std::string td = Setting("turnip_debug", a8xx ? "sysmem,noubwc" : "");  // 8xx noubwc: full-screen noise on an Adreno 830
+    // 8xx noubwc: full-screen noise on an Adreno 830. Adreno 840 renders fine in GMEM (#8) and sysmem cost it ~30%
+    // of its fps (#50), so it keeps only noubwc.
+    const bool a840 = model.rfind("Adreno840", 0) == 0;
+    std::string td = Setting("turnip_debug", a840 ? "noubwc" : a8xx ? "sysmem,noubwc" : "");
     if (!td.empty() && td != "0") setenv("TU_DEBUG", td.c_str(), 0);
     if (getenv("TU_DEBUG")) Log("vulkan: %s: Turnip with TU_DEBUG=%s", model.c_str(), getenv("TU_DEBUG"));
     const char* libdir = getenv("MAFIA2RE_NATIVE_LIB_DIR");  // set by GameActivity: the APK's extracted libraries
@@ -292,7 +330,7 @@ void SelectVulkanDriver() {
     // The user's own driver (SetupActivity copies it from files/driver/), then the tested Turnip release, then the
     // newer Mesa for the GPUs the release does not know (Adreno 710/720).
     std::vector<Driver> drivers;
-    if (const char* custom = getenv("MAFIA2RE_CUSTOM_DRIVER"); custom && access(custom, R_OK) == 0) {
+    if (custom) {
         std::string path = custom;
         size_t slash = path.rfind('/');
         drivers.push_back({hooks, path.substr(0, slash + 1), path.substr(slash + 1), true});
@@ -303,7 +341,7 @@ void SelectVulkanDriver() {
     const char* order_a8[] = {"libvulkan_purple.so", "libvulkan_freedreno_next.so", "libvulkan_freedreno.so"};
     const char* order[] = {"libvulkan_freedreno.so", "libvulkan_freedreno_next.so"};
     for (const char* file : a8 ? std::vector<const char*>(order_a8, order_a8 + 3) : std::vector<const char*>(order, order + 2)) {
-        if (access((hooks + file).c_str(), F_OK) == 0) drivers.push_back({hooks, hooks, file, false});
+        if (adreno && access((hooks + file).c_str(), F_OK) == 0) drivers.push_back({hooks, hooks, file, false});
     }
     PFN_vkGetInstanceProcAddr gipa = nullptr;
     std::string device;

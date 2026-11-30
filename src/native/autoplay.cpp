@@ -30,6 +30,7 @@ void InjectKey(SDL_Scancode sc, bool down);
 void InjectMouseMove(int dx, int dy);
 void InjectMouseButton(int button, bool down);
 int GameStateBits();
+void FakePad(const std::string& field, int v);  // gamepad.cpp
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -233,6 +234,10 @@ void Start(const std::string& line) {
         in >> name >> s;
         BenchStart(name.empty() ? "bench" : name);
         a.bench_end = After(s);
+    } else if (op == "pad") {  // pad <on|off|lt|rt|lx|ly|rx|ry|buttons> <value>: a virtual XInput pad
+        int v = 0;
+        in >> arg >> v;
+        FakePad(arg, v);
     } else if (op == "log") {
         Log("autoplay: %s", line.size() > 4 ? line.c_str() + 4 : "");
     } else {

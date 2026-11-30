@@ -6,6 +6,7 @@
 #include "m2_octree.h"
 #include <cmath>
 #include <mutex>
+#include <unordered_map>
 #include <cstdio>
 #include <algorithm>
 #include <cstring>
@@ -122,7 +123,17 @@ void PxForward(Ctx* c, const char* dll, const char* name) {
 }
 // An NxUserOutputStream of our own for the SDK when the game passes none: PhysX reports errors/asserts/prints into the log.
 void ps_reportError(Ctx* c) {  // thiscall (this ecx, code, message, file, line): ret 0x10
-    Log("PhysX error %u: %s (%s:%d)", Arg(c, 0), Str(Arg(c, 1)), Arg(c, 2) ? Str(Arg(c, 2)) : "?", int(Arg(c, 3)));
+    // The same error can come thousands of times a session (an invalid ray direction from the game, 4500 in one
+    // log): each was a log line with a file flush on the main thread. First 5 of each, then every 1000th with a count.
+    static std::mutex m;
+    static std::unordered_map<uint64_t, uint32_t> seen;  // (code, file line) -> times
+    uint32_t n;
+    {
+        std::lock_guard<std::mutex> lock(m);
+        n = ++seen[uint64_t(Arg(c, 0)) << 32 | Arg(c, 3)];
+    }
+    if (n <= 5 || n % 1000 == 0)
+        Log("PhysX error %u (%u times): %s (%s:%d)", Arg(c, 0), n, Str(Arg(c, 1)), Arg(c, 2) ? Str(Arg(c, 2)) : "?", int(Arg(c, 3)));
     Return(c, 0, 4);
 }
 void ps_assert(Ctx* c) {  // reportAssertViolation(message, file, line) -> NX_AR_CONTINUE (0)
@@ -148,12 +159,35 @@ uint32_t PhysxOutputStream() {
     return obj;
 }
 
+// physx_threads = N > 0: NxPhysicsSDK::createScene (vtable slot 4, thiscall, ret 4) gets NX_SF_ENABLE_MULTITHREAD and
+// internalThreadCount = N on the desc (PhysX 2.8.3 NxSceneDesc: flags +0x4c, customScheduler +0x50, internalThreadCount
+// +0x60); nothing else changes. Patched in the SDK's vtable, so no regeneration of the recompiled code is needed.
+static uint32_t g_create_scene_orig;
+void ps_createScene(Ctx* c) {
+    const uint32_t desc = Arg(c, 0), sdk = c->ecx;
+    static const int threads = SettingInt("physx_threads", 0);
+    if (desc && threads > 0 && !R32(desc + 0x50)) {  // not with a custom scheduler: isValid() rejects both
+        Log("PhysX scene: flags 0x%x internalThreadCount %u -> flags 0x%x threads %d (physx_threads)", R32(desc + 0x4c),
+            R32(desc + 0x60), R32(desc + 0x4c) | 8u, threads);
+        W32(desc + 0x4c, R32(desc + 0x4c) | 8u);
+        W32(desc + 0x60, uint32_t(threads));
+    }
+    Return(c, GuestCallFrom(c, g_create_scene_orig, {desc}, sdk), 1);
+}
+void PatchCreateScene(uint32_t sdk) {
+    if (!sdk || SettingInt("physx_threads", 0) <= 0 || g_create_scene_orig) return;
+    const uint32_t slot = R32(sdk) + 4 * 4;
+    g_create_scene_orig = R32(slot);
+    W32(slot, ImportThunk("physxloader.dll", "NxPhysicsSDK::createScene"));
+}
+
 void px_NxCreatePhysicsSDK(Ctx* c) {
     // The core writes *errorCode unconditionally; the loader hands it a local when the game passes NULL.
     static uint32_t scratch = HeapAlloc(16);
     if (!Arg(c, 4)) W32(c->esp + 4 + 4 * 4, scratch);
     if (!Arg(c, 2)) W32(c->esp + 4 + 4 * 2, PhysxOutputStream());
     PxForward<5>(c, "physxcore.dll", "NpCreatePhysicsSDK");
+    PatchCreateScene(c->eax);
 }
 void px_NxGetPhysicsSDK(Ctx* c) { PxForward<0>(c, "physxcore.dll", "NpGetPhysicsSDK"); }
 void px_NxGetFoundationSDK(Ctx* c) { PxForward<0>(c, "physxcore.dll", "NpGetFoundationSDK"); }
@@ -325,7 +359,7 @@ const ImportDef kM2[] = {
     {"physxloader.dll", "NxGetPhysicsSDK", px_NxGetPhysicsSDK}, {"physxloader.dll", "NxGetCookingLib", px_NxGetCookingLib},
     {"physxloader.dll", "NxCreatePhysicsSDK", px_NxCreatePhysicsSDK},
     {"physxloader.dll", "NxUserOutputStream::reportError", ps_reportError}, {"physxloader.dll", "NxUserOutputStream::reportAssertViolation", ps_assert},
-    {"physxloader.dll", "NxUserOutputStream::print", ps_print}, {"physxloader.dll", "NxUserOutputStream::dtor", ps_dtor},
+    {"physxloader.dll", "NxPhysicsSDK::createScene", ps_createScene}, {"physxloader.dll", "NxUserOutputStream::print", ps_print}, {"physxloader.dll", "NxUserOutputStream::dtor", ps_dtor},
     {"apex_release.dll", "NxCreateApexSDK", px_NxCreateApexSDK}, {"apex_release.dll", "NxGetApexSDK", px_Null},
     // winmm: no wave devices yet (MMSYSERR_NODRIVER = 6), timers never fire
     {"winmm.dll", "timeSetEvent", Ret<5, 1>}, {"winmm.dll", "timeKillEvent", Ret<1, 0>},
@@ -591,6 +625,24 @@ static void ForceVideoOption(Ctx* c, const char* key, const int (&by_detail)[3],
 extern "C" void Hook_SetAmbientOcclusion(Ctx* c) { ForceVideoOption(c, "game_ao", {0, 0, 1}, "ambient occlusion"); }
 extern "C" void Hook_SetShadowQuality(Ctx* c) { ForceVideoOption(c, "game_shadows", {0, 1, 2}, "shadow quality"); }
 extern "C" void Hook_SetGeometryDetail(Ctx* c) { ForceVideoOption(c, "game_geometry", {0, 1, 2}, "geometry detail"); }
+// f_00b43d40 (thiscall, the renderer's option setter: id, float): the geometry detail setter above ends in id 0x16 =
+// LOD distance (1.0 / 1.3 / 1.6 by detail). Setting lod_distance (percent, Android default 90) scales it between the
+// game's three steps: a little less far detail, fewer draws on the render thread, which is the limit on phones.
+extern "C" void Hook_SetEngineOption(Ctx* c) {
+#ifdef __ANDROID__
+    static const int pct = native::SettingInt("lod_distance", 90);
+#else
+    static const int pct = native::SettingInt("lod_distance", 100);
+#endif
+    if (pct == 100 || pct <= 0 || R32(c->esp + 4) != 0x16) return;
+    float v;
+    uint32_t bits = R32(c->esp + 8);
+    memcpy(&v, &bits, 4);
+    const float scaled = v * float(pct) / 100.0f;
+    memcpy(&bits, &scaled, 4);
+    W32(c->esp + 8, bits);
+    native::Log("LOD distance %.2f -> %.2f (lod_distance %d%%)", v, scaled, pct);
+}
 
 // f_0173db90 (renderer setup, thiscall): `if (device->gpu_count > 1) flags &= ~0x0c` switches off the game's shadow
 // map cache for SLI/CrossFire. The count (device + 0x2040) comes from NvAPI or, for an ATI adapter, from a helper

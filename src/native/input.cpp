@@ -124,7 +124,12 @@ std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0}, g_mouse_dz{0};
 // The engine accelerates its cursor with the speed of the mouse, so a touch that jumps across the screen would land
 // anywhere: with mouse_step set (Android) a jump is fed in small steps, one per DirectInput read, at a speed with
 // constant gain.
+// TouchControls in game mode (camera drags, gyro): no steps there, a fast swipe would keep turning the camera for
+// several frames after the finger stopped. The menus' cursor keeps them.
+std::atomic<bool> g_camera_mode{false};
+
 int MouseStep() {
+    if (g_camera_mode.load(std::memory_order_relaxed)) return 0;
 #ifdef __ANDROID__
     static const int step = SettingInt("mouse_step", 28);
 #else
@@ -219,6 +224,20 @@ void TakeMouseMotion(int32_t* dx, int32_t* dy, int32_t* dz) {
     }
     *dz = g_mouse_dz.exchange(0);
     if (g_mouse_dx.load() == 0 && g_mouse_dy.load() == 0) FlushButtons();
+    // input_log = 1: what the game got each second (camera jumping by itself while aiming, #34 #52: is it input?)
+    static const bool log = SettingInt("input_log", 0) != 0;
+    if (log) {
+        static int64_t sx = 0, sy = 0, reads = 0, moved = 0, maxy = 0;
+        static auto since = std::chrono::steady_clock::now();
+        sx += *dx, sy += *dy, ++reads, moved += (*dx || *dy), maxy = std::max<int64_t>(maxy, std::abs(*dy));
+        auto now = std::chrono::steady_clock::now();
+        if (now - since >= std::chrono::seconds(1)) {
+            if (moved) Log("input: mouse to game in 1 s: dx %lld dy %lld, %lld of %lld reads moved, max |dy| %lld",
+                           (long long)sx, (long long)sy, (long long)moved, (long long)reads, (long long)maxy);
+            sx = sy = reads = moved = maxy = 0;
+            since = now;
+        }
+    }
 }
 
 // MapVirtualKey over the key table: MAPVK_VK_TO_VSC 0, VSC_TO_VK 1, VK_TO_CHAR 2, VSC_TO_VK_EX 3.
@@ -411,3 +430,10 @@ void InjectMouseButton(int button, bool down) {
 }
 
 }  // namespace native
+
+#ifdef __ANDROID__
+#include <jni.h>
+extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetCameraMode(JNIEnv*, jclass, jboolean on) {
+    native::g_camera_mode.store(on != 0, std::memory_order_relaxed);
+}
+#endif

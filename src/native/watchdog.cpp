@@ -1,7 +1,7 @@
 // Hang diagnostics: when the main loop stops presenting frames for a while, every guest thread is interrupted with a
 // signal and logs its native backtrace. The recompiled functions keep their f_<guest address> names in the dynamic
 // symbol table, so the log shows where in the engine each thread is (loop, wait, ...). Setting watchdog=0 disables
-// it; watchdog_seconds sets the delay (default 10).
+// it; watchdog_seconds sets the delay (default 10). Shorter freezes (0.4 s+) log the game thread alone, a few times.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -29,6 +29,7 @@ struct Registered {
 std::mutex g_mutex;
 std::vector<Registered> g_threads;
 std::atomic<uint64_t>* g_frames = nullptr;
+std::atomic<int> g_tick_tid{0};  // the thread running the game's main loop (Hook_GameTick)
 
 struct Trace {
     void* pcs[24];
@@ -60,12 +61,37 @@ void OnSignal(int) {
     Log("%s", line);
 }
 
+// The game thread's scheduler state: R running, S/D waiting; its CPU time and run-queue wait (ns) so far.
+void TaskState(int tid, char* state, uint64_t* cpu, uint64_t* runq) {
+    char path[64];
+    *state = '?';
+    *cpu = *runq = 0;
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    if (FILE* f = fopen(path, "r")) {
+        char buf[512] = {};
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        buf[n] = 0;
+        fclose(f);
+        if (const char* p = strrchr(buf, ')'); p && p[1] == ' ') *state = p[2];
+    }
+    snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", tid);
+    if (FILE* f = fopen(path, "r")) {
+        unsigned long long a = 0, b = 0;
+        if (fscanf(f, "%llu %llu", &a, &b) == 2) *cpu = a, *runq = b;
+        fclose(f);
+    }
+}
+
 void Run(int seconds) {
     uint64_t last = g_frames->load();
-    int still = 0;
+    int still = 0;  // 100 ms steps without a new frame
     bool reported = false;
+    int stalls = 0;  // short freezes reported this run (#42 #49 #54: 0.5-2 s with the game thread silent)
+    char st0 = 0;
+    uint64_t cpu0 = 0, runq0 = 0;
+    std::vector<std::pair<int, uint64_t>> others0;  // every guest thread's CPU time at 0.4 s
     for (;;) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
         uint64_t now = g_frames->load();
         if (now != last) {
             last = now;
@@ -73,7 +99,58 @@ void Run(int seconds) {
             reported = false;
             continue;
         }
-        if (++still < seconds || reported) continue;
+        ++still;
+        // Short freeze: where the game thread is at 0.4 s and 1 s, and whether it computes, waits or is not scheduled.
+        int tid = g_tick_tid.load(std::memory_order_relaxed);
+        if (tid && now > 300 && stalls < 30 && (still == 4 || still == 10)) {
+            char st;
+            uint64_t cpu, runq;
+            TaskState(tid, &st, &cpu, &runq);
+            std::vector<Registered> threads;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                threads = g_threads;
+            }
+            if (still == 4) {
+                ++stalls;
+                st0 = st, cpu0 = cpu, runq0 = runq;
+                others0.clear();
+                for (const Registered& r : threads) {
+                    char ost;
+                    uint64_t oc, orq;
+                    TaskState(r.tid, &ost, &oc, &orq);
+                    others0.push_back({r.tid, oc});
+                }
+            } else {
+                // The thread the game waits for (PhysX's simulation thread in a 2.7 s freeze on a Pixel 6): the guest
+                // thread that ran most since 0.4 s, with its stack.
+                int busiest = 0;
+                uint64_t most = 0;
+                for (const auto& [otid, oc0] : others0) {
+                    if (otid == tid) continue;
+                    char ost;
+                    uint64_t oc, orq;
+                    TaskState(otid, &ost, &oc, &orq);
+                    if (oc > oc0 && oc - oc0 > most) most = oc - oc0, busiest = otid;
+                }
+                if (busiest) {
+                    char bst;
+                    uint64_t bc, brq;
+                    TaskState(busiest, &bst, &bc, &brq);
+                    Log("stall watch: busiest other guest thread %d state %c, cpu %llu ms since 0.4 s", busiest, bst,
+                        (unsigned long long)(most / 1000000));
+                    tgkill(getpid(), busiest, SIGUSR2);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                } else {
+                    Log("stall watch: no other guest thread ran since 0.4 s");
+                }
+            }
+            Log("stall watch: no frame for %d ms (frame %llu), game thread %d state %c%s, since 0.4 s: cpu %llu ms, "
+                "run queue %llu ms", still * 100, (unsigned long long)now, tid, st, still == 4 ? "" : " (now)",
+                (unsigned long long)((cpu - cpu0) / 1000000), (unsigned long long)((runq - runq0) / 1000000));
+            tgkill(getpid(), tid, SIGUSR2);
+        }
+        if (still < seconds * 10 || reported) continue;
         reported = true;
         Log("watchdog: no frame for %d s (frame %llu), guest thread backtraces:", seconds, (unsigned long long)now);
         std::vector<Registered> threads;
@@ -89,6 +166,10 @@ void Run(int seconds) {
 }
 
 }  // namespace
+
+void SetGameTickThread() {
+    if (!g_tick_tid.load(std::memory_order_relaxed)) g_tick_tid.store(int(gettid()), std::memory_order_relaxed);
+}
 
 void RegisterGuestThread() {
     std::lock_guard<std::mutex> lock(g_mutex);

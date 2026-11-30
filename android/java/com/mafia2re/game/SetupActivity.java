@@ -145,7 +145,7 @@ public class SetupActivity extends Activity {
     }
 
     /**
-     * A user-supplied Vulkan driver (an Adreno driver .so, e.g. a Turnip build made for emulators) in
+     * A user-supplied Vulkan driver (a Turnip build for Adreno, PanVK for Mali; the settings panel can pick one) in
      * Android/data/com.mafia2re.game/files/driver/: copied into the app's private storage, where the linker may load
      * it from (not from shared storage). Returns the private copy, or null when there is none (the copy is removed
      * when the user removes the driver).
