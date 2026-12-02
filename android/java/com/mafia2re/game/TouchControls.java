@@ -57,6 +57,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     static native int nativeMemoryMiB();
     static native void nativeSetFpsLimit(int fps);
     static native void nativeSetCameraMode(boolean camera);  // input.cpp: camera drags reach the game whole
+    static native void nativeSetStick(boolean held, float x, float y);  // gamepad.cpp: the stick as a pad's left stick
     // m2_script.cpp: 1 a player exists, 2 in a vehicle, 4 a movie plays, 8 the player state is known
     static native int nativeGameState();
 
@@ -200,8 +201,9 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         new Setting("Скорость камеры", "ui_cam", new String[] {"50%", "75%", "100%", "150%", "200%"},
                 new int[] {50, 75, 100, 150, 200}, false),
         new Setting("Инверсия Y", "ui_invert", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
-        new Setting("Графика игры", "game_detail", new String[] {"Низкая", "Средняя", "Высокая"},
-                new int[] {0, 1, 2}, true),
+        // -1: the port forces nothing (shadows, detail, AO from the game's own Options menu; city and cloth as on a PC), #50
+        new Setting("Графика игры", "game_detail", new String[] {"Низкая", "Средняя", "Высокая", "Из меню игры"},
+                new int[] {0, 1, 2, -1}, true),
         new Setting("Язык", "ui_lang", new String[] {"Русский", "English"}, new int[] {0, 1}, false),
         new Setting("Язык игры", "game_lang", new String[] {"Русский", "English"}, new int[] {0, 1}, true),
         new Setting("Прицел", "ui_aim_toggle", new String[] {"Удержание", "Переключение"}, new int[] {0, 1}, false),
@@ -215,14 +217,16 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         // not stored: shows and changes the user's driver file (GameActivity.customDriver / pickDriver)
         new Setting("GPU-драйвер", "gpu_driver", new String[] {"Встроенный", "Свой"}, new int[] {0, 1}, false),
         new Setting("Руль в машине", "ui_steer_buttons", new String[] {"Стик", "Кнопки"}, new int[] {0, 1}, false),
+        // on foot the stick is an analog stick (a small tilt walks, #64 #53) instead of the W/A/S/D keys
+        new Setting("Шаг лёгким наклоном", "ui_analog_walk", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
     };
-    private static final int[] DEFAULTS = {0, 2, 0, 0, 2, 1, 1, 0, 0, 1, 2, 0, 0, -1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0};  // -1: from the phone's language
-    private static final int LANG = 13, AIM_TOGGLE = 15, GYRO = 16, LABELS = 17, MOUSE_CAPTURE = 20, GPU_DRIVER = 22, STEER = 23;
+    private static final int[] DEFAULTS = {0, 2, 0, 0, 2, 1, 1, 0, 0, 1, 2, 0, 0, -1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};  // -1: from the phone's language
+    private static final int LANG = 13, AIM_TOGGLE = 15, GYRO = 16, LABELS = 17, MOUSE_CAPTURE = 20, GPU_DRIVER = 22, STEER = 23, ANALOG_WALK = 24;
     // The panel's tabs and the settings (indices above) each shows, in order.
     private static final String[] TAB_NAMES = {"Графика", "Управление", "Интерфейс", "Система"};
     private static final int[][] TABS = {
         {12, 0, 1, 19, 18, 2, 3},
-        {15, 16, 10, 11, 9, 23, 6, 20},
+        {15, 16, 10, 11, 9, 24, 23, 6, 20},
         {13, 14, 4, 5, 17, 7, 8},
         {22, 21},
     };
@@ -237,7 +241,8 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     // Mouse capture (#40): a USB/Bluetooth mouse turns the camera freely instead of stopping at the screen edge, with
     // Android's own cursor hidden. Pointer capture ends when the window loses focus, so it is asked again on focus.
     private boolean mouseCapture;
-    private boolean steerButtons;  // "Руль в машине: Кнопки": no stick in a car, the two steering buttons instead
+    private boolean steerButtons;
+    private boolean analogWalk, analogSent;  // "Шаг лёгким наклоном"; whether the native side holds a stick now  // "Руль в машине: Кнопки": no stick in a car, the two steering buttons instead
 
     private static boolean isSteer(Button b) { return b.label.startsWith("РУЛЬ"); }
 
@@ -313,7 +318,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             "* после перезапуска", "* applies after restart", "СБРОС", "RESET", "ГОТОВО", "DONE", "СТИК", "STICK",
             "Перетаскивайте кнопки и стик, нажмите на кнопку, чтобы изменить её размер",
             "Drag the buttons and the stick, tap one to resize it",
-            "Поддержать на Patreon", "Support on Patreon", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
+            "Поддержать на Patreon", "Support on Patreon", "Шаг лёгким наклоном", "Walk on a small tilt", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
             "РУЛЬ ВЛЕВО", "STEER LEFT", "РУЛЬ ВПРАВО", "STEER RIGHT", "Графика", "Graphics", "Управление", "Controls", "Интерфейс", "Interface", "Система", "System",
             "GPU-драйвер", "GPU driver", "Встроенный", "Built-in", "Свой", "Custom",
             "Свой драйвер: файл .so или .zip (PanVK для Mali, Turnip для Adreno)", "Custom driver: a .so or .zip file (PanVK for Mali, Turnip for Adreno)",
@@ -501,6 +506,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         showLabels = settings[LABELS].value() == 1;
         mouseCapture = settings[MOUSE_CAPTURE].value() == 1;
         steerButtons = settings[STEER].value() == 1;
+        analogWalk = settings[ANALOG_WALK].value() == 1;
         updateMouseCapture(hasWindowFocus());
         updateGyro();
         layoutButtons(getWidth(), getHeight());
@@ -746,7 +752,18 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         knobX = stickX + dx;
         knobY = stickY + dy;
         float dead = stickR * 0.3f;
-        boolean[] want = {dy < -dead, dx < -dead, dy > dead, dx > dead};
+        // On foot with analog walking: the tilt goes to the game as a pad's left stick (the game walks on a small tilt
+        // and runs on a full one, like with a real pad), no keys.
+        boolean analog = analogWalk && gameMode && !inCar && stickPointer >= 0;
+        if (analog || analogSent) {
+            try {
+                nativeSetStick(analog, analog ? dx / stickR : 0, analog ? -dy / stickR : 0);
+                analogSent = analog;
+            } catch (UnsatisfiedLinkError e) {
+                analog = false;
+            }
+        }
+        boolean[] want = analog ? new boolean[4] : new boolean[] {dy < -dead, dx < -dead, dy > dead, dx > dead};
         for (int i = 0; i < 4; i++) {
             if (want[i] != dirDown[i]) {
                 dirDown[i] = want[i];

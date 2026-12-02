@@ -321,6 +321,15 @@ void SelectVulkanDriver() {
     std::string td = Setting("turnip_debug", a840 ? "noubwc" : a8xx ? "sysmem,noubwc" : "");
     if (!td.empty() && td != "0") setenv("TU_DEBUG", td.c_str(), 0);
     if (getenv("TU_DEBUG")) Log("vulkan: %s: Turnip with TU_DEBUG=%s", model.c_str(), getenv("TU_DEBUG"));
+    // Adreno 7xx: black bars/lines in the picture and flicker in screen recordings (Adreno 740: #31 #45; the Spore
+    // port on an S23 Ultra): Turnip's UBWC flag hint fixes that, as on the Windows emulators. turnip_features in
+    // mafia2re.ini sets FD_DEV_FEATURES ("0" = none).
+    const bool a7xx = model.rfind("Adreno7", 0) == 0;
+    const std::string fd = Setting("turnip_features", a7xx ? "enable_tp_ubwc_flag_hint=1" : "");
+    if (!fd.empty() && fd != "0") {
+        setenv("FD_DEV_FEATURES", fd.c_str(), 0);
+        Log("vulkan: %s: Turnip with FD_DEV_FEATURES=%s", model.c_str(), getenv("FD_DEV_FEATURES"));
+    }
     const char* libdir = getenv("MAFIA2RE_NATIVE_LIB_DIR");  // set by GameActivity: the APK's extracted libraries
     if (!libdir) {
         LogSystemDevice();

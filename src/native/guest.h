@@ -60,6 +60,7 @@ GuestThread* AttachThread(uint32_t stack_size);
 // Hang diagnostics (watchdog.cpp): guest threads register themselves; the watchdog watches the frame counter.
 void RegisterGuestThread();
 void SetGameTickThread();  // watchdog.cpp: called once from the game main loop thread
+std::string DescribeWaits();  // kernel32.cpp: what each blocked thread waits on, for the hang report
 
 // ---- calls into guest code ----
 // Calls the recompiled function at `va` with stdcall/cdecl arguments on the current guest thread's stack; returns

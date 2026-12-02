@@ -1,0 +1,14 @@
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java	2026-12-02 20:04:47.868798904 +0200
++++ b/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java	2026-12-02 20:04:47.935853363 +0200
+@@ -466,6 +466,11 @@
+                 button_mask |= masks[i];
+             }
+         }
++        // Generic USB pads ("Twin USB Gamepad") may answer hasKeys with the d-pad only although they send BUTTON_1..12
++        // (SDL buttons 20..31): without face buttons in the mask SDL dropped every press. Allow all buttons then.
++        if ((button_mask & 0x0F) == 0 && (button_mask & 0xFFF00000) == 0) {
++            button_mask = 0xFFFFFFFF;
++        }
+         return button_mask;
+     }
+ }

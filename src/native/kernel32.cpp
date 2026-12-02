@@ -281,10 +281,42 @@ uint32_t CurrentTid() { return CurrentThread()->id; }
 // Waits until `pred` holds or the timeout expires (0xffffffff = forever); g_kernel_mutex is held by `lock`. The
 // thread sleeps on its own condition variable, registered with each object it waits for, so a signal wakes only
 // that object's waiters (the engine's job system signals and waits tens of thousands of times a second).
+// What each thread is blocked on, for the watchdog's hang report (DescribeWaits): written under g_kernel_mutex.
+struct WaitRec {
+    int host_tid = 0;
+    uint32_t guest_tid = 0;
+    KObject* obj = nullptr;  // the first object of the wait; null when not waiting
+    size_t n = 0;
+    uint32_t ms = 0;
+    std::chrono::steady_clock::time_point since;
+};
+WaitRec g_wait_recs[256];
+std::atomic<int> g_wait_rec_count{0};
+
+WaitRec* MyWaitRec() {
+    thread_local WaitRec* rec = [] {
+        int i = g_wait_rec_count.fetch_add(1);
+        return i < 256 ? &g_wait_recs[i] : nullptr;
+    }();
+    return rec;
+}
+
 template <typename Pred>
 bool WaitKernel(std::unique_lock<std::mutex>& lock, uint32_t ms, KObject* const* objs, size_t n, Pred pred) {
     if (pred()) return true;
     if (ms == 0) return false;
+    struct Mark {  // the wait in the registry while this thread sleeps (the mutex is held around both ends)
+        WaitRec* r;
+        ~Mark() { if (r) r->obj = nullptr; }
+    } mark{MyWaitRec()};
+    if (mark.r) {
+        mark.r->host_tid = int(gettid());
+        mark.r->guest_tid = CurrentTid();
+        mark.r->obj = n ? objs[0] : nullptr;
+        mark.r->n = n;
+        mark.r->ms = ms;
+        mark.r->since = std::chrono::steady_clock::now();
+    }
     thread_local KWaiter self;
     for (size_t i = 0; i < n; ++i)
         if (objs[i]) objs[i]->waiters.push_back(&self);
@@ -994,6 +1026,54 @@ struct SlowWaitLog {
     }
     Ctx* c_; uint32_t ms_; std::chrono::steady_clock::time_point t0_; uint32_t ret_;
 };
+}  // namespace
+
+// The watchdog's hang report: every thread blocked in a wait, with the object's state and its owner.
+std::string DescribeWaits() {
+    std::unique_lock<std::mutex> lock(g_kernel_mutex, std::defer_lock);
+    for (int i = 0; i < 50 && !lock.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!lock.owns_lock()) return "waits: the kernel lock is held (a thread is stuck inside a kernel call)\n";
+    std::string out;
+    char line[256];
+    auto now = std::chrono::steady_clock::now();
+    for (int i = 0; i < std::min(g_wait_rec_count.load(), 256); ++i) {
+        const WaitRec& r = g_wait_recs[i];
+        if (!r.obj) continue;
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - r.since).count();
+        int len = snprintf(line, sizeof line, "waits: thread %d (guest %u) for %lld ms on %zu object(s), timeout %s: ",
+                           r.host_tid, r.guest_tid, ms, r.n, r.ms == 0xffffffffu ? "infinite" : std::to_string(r.ms).c_str());
+        switch (r.obj->type) {
+            case KType::Event: {
+                auto* e = static_cast<Event*>(r.obj);
+                snprintf(line + len, sizeof line - len, "event (%s reset, %s)", e->manual ? "manual" : "auto", e->state ? "set" : "not set");
+                break;
+            }
+            case KType::Semaphore: {
+                auto* m = static_cast<Semaphore*>(r.obj);
+                snprintf(line + len, sizeof line - len, "semaphore %d of %d", m->count, m->max);
+                break;
+            }
+            case KType::Mutex: {
+                auto* m = static_cast<Mutex*>(r.obj);
+                snprintf(line + len, sizeof line - len, "mutex held by guest thread %u (x%d)", m->owner, m->recursion);
+                break;
+            }
+            case KType::Thread: {
+                auto* t = static_cast<Thread*>(r.obj);
+                snprintf(line + len, sizeof line - len, "thread %u (host %d) to end, %s", t->id, t->host_tid, t->done ? "ended" : "running");
+                break;
+            }
+            default:
+                snprintf(line + len, sizeof line - len, "object type %d", int(r.obj->type));
+        }
+        out += line;
+        out += '\n';
+    }
+    return out.empty() ? "waits: no thread is in a kernel wait\n" : out;
+}
+
+namespace {
+
 K(WaitForSingleObject) {
     SlowWaitLog slow(c, Arg(c, 1));
     KObject* o = HandleObject(Arg(c, 0));
@@ -1132,6 +1212,8 @@ K(CreateFileA) {
         Log("  callers:%s", frames.c_str());
     }
     if (fd < 0) {
+        // DLC files the game asks for but cannot open (#38: the story DLCs did nothing when clicked), always logged
+        if (!trace && strcasestr(name, "dlc")) Log("CreateFileA(%s): %s (%s)", name, strerror(errno), host.c_str());
         SetLastError(ErrnoToWin(errno));
         Return(c, kInvalidHandle, 7);
         return;

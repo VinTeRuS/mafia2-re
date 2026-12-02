@@ -20,7 +20,7 @@ If you like the port, you can support me on Patreon: **[patreon.com/VinTeRuS](ht
   USB/Bluetooth mouse can turn the camera freely ("Mouse capture").
 - Settings (gear button, four tabs): resolution, texture quality, FPS limit, game graphics preset, battery saver,
   button size and opacity, button labels, vibration, camera speed, invert Y, aim hold/toggle, gyro aim, car steering
-  with a stick or two buttons, screen 16:9 or stretched, cloth physics, mouse capture, GPU driver, renderer (standard or for old GPUs),
+  with a stick or two buttons, walking on a small stick tilt, screen 16:9 or stretched, cloth physics, mouse capture, GPU driver, renderer (standard or for old GPUs),
   interface language, game language (English by default
   when the English text and speech, an English install's `pc/sds_en`, are there; Russian otherwise), voice (English speech with Russian text: the
   fan pack's `sds_ru` copied as `pc/sds_ru_en`). The DLC episodes keep the language of their own files.
@@ -57,6 +57,10 @@ Most settings are in the gear menu. A few more go into `Android/data/com.mafia2r
   graphics on other 8xx); `turnip_debug = noubwc`: if screen recordings or screenshots show garbage.
 - `lod_distance = N`: detail distance in percent of the graphics preset's (default 90 on phones, 100 = the game's).
 - `input_log = 1`: logs each second the mouse and gamepad input the game received (for camera or aiming bugs).
+- `fps_pacing = 0`: with "FPS limit: None" the game shows frames at an even 30 when it cannot keep 60 (smoother than
+  25-40); this turns that off.
+- Saves from another phone or a backup: put the `.dat` files into `Android/data/com.mafia2re.game/files/save_import/`;
+  the next start copies them into the game's save folder.
 - `city_density = N`: ambient cars around the player in percent (default by the graphics preset: 50/75/100).
 - `dxvk_config = dxvk.numCompilerThreads = 4`: fewer shader compiler threads.
 

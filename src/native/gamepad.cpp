@@ -4,7 +4,9 @@
 #include <SDL2/SDL.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -27,6 +29,45 @@ uint8_t g_fake_lt = 0, g_fake_rt = 0;
 int16_t g_fake_axes[4] = {};  // lx ly rx ry, XInput signs (up is positive)
 bool Fake(uint32_t index) { return g_fake_on && index == 0; }
 
+// The touch stick as a pad's left stick (TouchControls, "Шаг лёгким наклоном"): slot 0 while it is held and no real
+// pad is there, so a small tilt walks as with a pad (#64 #53).
+std::atomic<bool> g_touch_held{false};
+std::atomic<int> g_touch_lx{0}, g_touch_ly{0};
+bool TouchStick(uint32_t index) { return index == 0 && g_touch_held.load(std::memory_order_relaxed); }
+
+// A joystick SDL has no mapping for (#57 #68 #73 #77: "Twin USB Gamepad" and other generic USB/Bluetooth pads): a
+// mapping is made from what it has. Pads that send BUTTON_1..12 (SDL buttons 20..31, the Java side lets them through)
+// get the classic DirectInput order (1 Y, 2 B, 3 A, 4 X, 5/6 L2/R2, 7/8 L1/R1, 9 back, 10 start, 11/12 sticks); the
+// others Android's standard layout. Sticks are axes 0-3, triggers 4-5 when there, the d-pad the first hat.
+bool AddFallbackMapping(int j) {
+    const char* name = SDL_JoystickNameForIndex(j);
+    if (!name || strstr(name, "Accelerometer")) return false;
+    SDL_Joystick* js = SDL_JoystickOpen(j);
+    if (!js) return false;
+    const int buttons = SDL_JoystickNumButtons(js), axes = SDL_JoystickNumAxes(js), hats = SDL_JoystickNumHats(js);
+    SDL_JoystickClose(js);
+    if (axes < 2 || buttons < 4) return false;
+    char guid[64];
+    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(j), guid, sizeof guid);
+    std::string m = std::string(guid) + "," + name + ",";
+    if (buttons > 24) {  // BUTTON_n keys
+        m += "y:b20,b:b21,a:b22,x:b23,lefttrigger:b24,righttrigger:b25,leftshoulder:b26,rightshoulder:b27,back:b28,"
+             "start:b29,leftstick:b30,rightstick:b31,";
+    } else {
+        m += "a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftstick:b7,rightstick:b8,leftshoulder:b9,"
+             "rightshoulder:b10,";
+        if (axes >= 6) m += "lefttrigger:a4,righttrigger:a5,";
+    }
+    m += hats ? "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8," : "dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,";
+    m += "leftx:a0,lefty:a1,";
+    if (axes >= 4) m += "rightx:a2,righty:a3,";
+    m += "platform:Android";
+    const int r = SDL_GameControllerAddMapping(m.c_str());
+    Log("xinput: joystick \"%s\" (%d buttons, %d axes, %d hats) given a mapping (%d): %s", name, buttons, axes, hats, r,
+        m.c_str());
+    return r >= 0 && SDL_IsGameController(j);
+}
+
 // Fills free slots with controllers that are not assigned yet and drops detached ones.
 SDL_GameController* Pad(uint32_t index) {
     if (index >= 4) return nullptr;
@@ -44,8 +85,9 @@ SDL_GameController* Pad(uint32_t index) {
                     char guid[64];
                     SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(j), guid, sizeof guid);
                     Log("xinput: joystick \"%s\" (%s) is not a game controller for SDL", SDL_JoystickNameForIndex(j), guid);
+                    AddFallbackMapping(j);
                 }
-                continue;
+                if (!SDL_IsGameController(j)) continue;
             }
             SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(j);
             bool used = false;
@@ -86,6 +128,15 @@ void x_XInputGetState(Ctx* c) {
         return;
     }
     SDL_GameController* p = Pad(Arg(c, 0));
+    if (!p && TouchStick(Arg(c, 0))) {
+        uint32_t s = Arg(c, 1);
+        W32(s, ++g_packet);
+        for (uint32_t i = 4; i < 16; i += 2) W16(s + i, 0);
+        W16(s + 8, uint16_t(int16_t(g_touch_lx.load(std::memory_order_relaxed))));
+        W16(s + 10, uint16_t(int16_t(g_touch_ly.load(std::memory_order_relaxed))));
+        Return(c, 0, 2);
+        return;
+    }
     if (!p) {
         Return(c, kNotConnected, 2);
         return;
@@ -113,20 +164,40 @@ void x_XInputGetState(Ctx* c) {
     W8(s + 7, uint8_t(SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7));
     W16(s + 8, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTX, false)));
     W16(s + 10, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTY, true)));
-    W16(s + 12, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_RIGHTX, false)));
-    W16(s + 14, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_RIGHTY, true)));
+    // Right stick: the median of the last three reads per pad. Logs of #34 (Retroid Pocket 5, Razer Kishi V2) showed
+    // the Y axis spanning -32768..32766 within a second while aiming; a one-read spike is dropped, a real move passes
+    // a read (~33 ms) later.
+    {
+        static int16_t hist[4][2][2] = {};
+        const uint32_t pad = Arg(c, 0) & 3;
+        int16_t now[2] = {Axis(p, SDL_CONTROLLER_AXIS_RIGHTX, false), Axis(p, SDL_CONTROLLER_AXIS_RIGHTY, true)};
+        for (int a = 0; a < 2; ++a) {
+            int16_t x = hist[pad][a][0], y = hist[pad][a][1], z = now[a];
+            int16_t med = std::max(std::min(x, y), std::min(std::max(x, y), z));
+            hist[pad][a][0] = y;
+            hist[pad][a][1] = z;
+            W16(s + 12 + 2 * a, uint16_t(med));
+        }
+    }
     // input_log = 1: the range of the triggers and the right stick each second (camera jumps while aiming, #34 #52)
     static const bool log = SettingInt("input_log", 0) != 0;
-    if (log) {
+    if (log && Arg(c, 0) == 0) {  // slot 0 only: a second pad's values in between would look like jumps
         static int lo[4] = {255, 255, 32767, 32767}, hi[4] = {0, 0, -32768, -32768};
         static uint32_t since = 0;
         int v[4] = {R8(s + 6), R8(s + 7), int16_t(R16(s + 12)), int16_t(R16(s + 14))};
         for (int i = 0; i < 4; ++i) lo[i] = std::min(lo[i], v[i]), hi[i] = std::max(hi[i], v[i]);
+        // jumps between two reads (~33 ms): a thumb cannot cross the whole range that fast, a flaky axis can
+        static int prev_rx = 0, prev_ry = 0, max_step = 0, jumps = 0;
+        int step = std::max(std::abs(v[2] - prev_rx), std::abs(v[3] - prev_ry));
+        max_step = std::max(max_step, step);
+        if (step > 40000) ++jumps;
+        prev_rx = v[2], prev_ry = v[3];
         uint32_t now = SDL_GetTicks();
         if (now - since >= 1000) {
             if (hi[0] || hi[1] || lo[2] < -3000 || hi[2] > 3000 || lo[3] < -3000 || hi[3] > 3000)
-                Log("input: pad in 1 s: LT %d..%d RT %d..%d RX %d..%d RY %d..%d", lo[0], hi[0], lo[1], hi[1], lo[2],
-                    hi[2], lo[3], hi[3]);
+                Log("input: pad in 1 s: LT %d..%d RT %d..%d RX %d..%d RY %d..%d, right stick max step %d, %d jumps over 40000",
+                    lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3], max_step, jumps);
+            max_step = jumps = 0;
             for (int i = 0; i < 4; ++i) lo[i] = i < 2 ? 255 : 32767, hi[i] = i < 2 ? 0 : -32768;
             since = now;
         }
@@ -153,7 +224,7 @@ void x_XInputSetState(Ctx* c) {
 void x_XInputGetCapabilities(Ctx* c) {
     // XINPUT_CAPABILITIES: Type, SubType, Flags, XINPUT_GAMEPAD Gamepad, XINPUT_VIBRATION Vibration
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!Fake(Arg(c, 0)) && !Pad(Arg(c, 0))) {
+    if (!Fake(Arg(c, 0)) && !Pad(Arg(c, 0)) && !TouchStick(Arg(c, 0))) {
         Return(c, kNotConnected, 3);
         return;
     }
@@ -197,3 +268,14 @@ void FakePad(const std::string& field, int v) {
 }
 
 }  // namespace native
+
+#ifdef __ANDROID__
+#include <jni.h>
+extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetStick(JNIEnv*, jclass, jboolean held,
+                                                                                    jfloat x, jfloat y) {
+    auto axis = [](float v) { return int(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f); };
+    native::g_touch_lx.store(axis(x), std::memory_order_relaxed);
+    native::g_touch_ly.store(axis(y), std::memory_order_relaxed);  // up is positive, as in XInput
+    native::g_touch_held.store(held != 0, std::memory_order_relaxed);
+}
+#endif

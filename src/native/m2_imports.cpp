@@ -609,7 +609,8 @@ extern "C" void Native_10016340(Ctx* c) { NativeMemmove(c); }
 // called when the profile loads and from the menu. Settings game_geometry (0-2: LOD distance x1.0/x1.3/x1.6),
 // game_shadows (0-2) and game_ao (0/1) force a value; -1 keeps the player's choice (desktop default). Android defaults
 // to the lowest of all three: the GPU is the limit on phones (low has about a fifth fewer render passes than high).
-// game_detail (the settings panel's "Графика игры": 0 low, 1 medium, 2 high) sets all three; a game_* key wins over it.
+// game_detail (the settings panel's "Графика игры": 0 low, 1 medium, 2 high, -1 "from the game's menu": nothing forced)
+// sets all three; a game_* key wins over it.
 static void ForceVideoOption(Ctx* c, const char* key, const int (&by_detail)[3], const char* what) {
 #ifdef __ANDROID__
     const int detail = native::SettingInt("game_detail", 0);

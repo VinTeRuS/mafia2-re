@@ -223,6 +223,7 @@ uint32_t g_present_count = 0;
 }  // namespace
 std::atomic<uint64_t> g_frames{0};  // presented frames (watchdog, perf log)
 extern std::atomic<float> g_fps;  // main.cpp: frames per second over the last second
+extern std::atomic<int> g_fps_limit;  // main.cpp: fps_limit, changed at run time by the settings panel (nativeSetFpsLimit)
 namespace {
 constexpr uint32_t kGraveFrames = 3;
 
@@ -311,6 +312,18 @@ D3DPRESENT_PARAMETERS ToHost(uint32_t g) {
     p.Flags = R32(g + 44);
     p.FullScreen_RefreshRateInHz = R32(g + 48);
     p.PresentationInterval = R32(g + 52);
+#ifdef __ANDROID__
+    // The game's "Vertical sync" option asks for interval ONE: Vulkan FIFO at 60 Hz then shows any frame slower than
+    // 16.7 ms a refresh later, so 40-50 fps of work came out as a flat 30 (logs in #31: MAILBOX until the profile's
+    // options reset the device, FIFO after). Android's compositor never tears, so frames are always shown at once
+    // (MAILBOX) and Present paces them to the screen's 60 instead (fps_limit).
+    if (p.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE) {
+        static bool logged = false;
+        if (!logged) Log("d3d9: presentation interval %#x -> immediate (paced in Present)", p.PresentationInterval);
+        logged = true;
+        p.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    }
+#endif
     // Android: the SDL window already covers the screen and exclusive fullscreen has no meaning there.
 #ifdef __ANDROID__
     const bool windowed = true;
@@ -1135,7 +1148,10 @@ extern "C" JNIEXPORT jint JNICALL Java_com_mafia2re_game_TouchControls_nativeMem
     }
     return jint(resident * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetFpsLimit(JNIEnv*, jclass, jint) {}
+// The settings panel's FPS limit applies at once (it used to need a restart without saying so, #78).
+extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetFpsLimit(JNIEnv*, jclass, jint fps) {
+    native::g_fps_limit.store(fps, std::memory_order_relaxed);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_GameSurface_nativeSurfaceGone(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lock(g_present_mutex);
     g_surface_gone = true;
@@ -1390,13 +1406,38 @@ M(IDirect3DDevice9, Present) {
     // fps_limit (mafia2re.ini, the settings panel's presets): frames are paced to at most that rate, which keeps a
     // phone cooler (and its clocks up longer) when the game would otherwise run unevenly above it.
     {
-        static const int limit = SettingInt("fps_limit", 0);
+        static const bool init = (g_fps_limit.store(SettingInt("fps_limit", 0)), true);
+        (void)init;
+        const int chosen = g_fps_limit.load(std::memory_order_relaxed);
         static auto next = std::chrono::steady_clock::now();
+        static auto last_end = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+#ifdef __ANDROID__
+        // No limit chosen: the screen's 60 when the game keeps up, else an even 30. A phone that renders 25-40 fps
+        // showed frames of 25 and 40 ms in turn, which looks like constant small hitches; 33 ms each is smoother.
+        // Frame work (Present to Present, without this wait) is averaged: 30 when it is over 21 ms, 60 again under 13 ms.
+        static const bool adaptive = SettingInt("fps_pacing", 1) != 0;
+        static double work_ms = 16.0;
+        static int pace = 60;
+        work_ms += (std::chrono::duration<double, std::milli>(now - last_end).count() - work_ms) * 0.05;
+        static auto switched = now;
+        if (adaptive && chosen <= 0 && now - switched > std::chrono::seconds(3)) {  // no flapping on loading screens
+            int want = pace == 60 ? (work_ms > 21.0 ? 30 : 60) : (work_ms < 13.0 ? 60 : 30);
+            if (want != pace) {
+                Log("pacing: %d fps (frames took %.1f ms on average)", want, work_ms);
+                pace = want;
+                switched = now;
+            }
+        }
+        const int limit = chosen > 0 ? chosen : (adaptive ? pace : 60);
+#else
+        const int limit = chosen;
+#endif
         if (limit > 0) {
-            auto now = std::chrono::steady_clock::now();
-            if (now < next) { NsTimer pace(t_present_ns); std::this_thread::sleep_until(next); }
+            if (now < next) { NsTimer waited(t_present_ns); std::this_thread::sleep_until(next); }
             next = std::max(now, next) + std::chrono::microseconds(1000000 / limit);
         }
+        last_end = std::chrono::steady_clock::now();
     }
     // FPS over the last second, for the on-screen counter (TouchControls.nativeFps).
     {

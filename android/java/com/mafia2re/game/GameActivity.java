@@ -41,6 +41,9 @@ public class GameActivity extends SDLActivity {
         // mafia2re.ini (gear menu → System → DXVK): 0/auto (default), 19 or 1.9, 2
         String forced = iniValue("dxvk_version");
         if (forced.equals("2")) return false;
+        // Adreno with Turnip (the bundled one or the user's): DXVK 2 always works there, and 1.9 on Turnip gave a black
+        // screen (#71); only with Qualcomm's own driver (vulkan_driver = system) is the choice kept.
+        if (new java.io.File("/dev/kgsl-3d0").exists() && !iniValue("vulkan_driver").equals("system")) return false;
         // vulkan_driver.cpp leaves dxvk19_auto where ARM's driver is r38 or older (DXVK 2.x draws garbage there)
         java.io.File ext = getExternalFilesDir(null);
         boolean oldArm = ext != null && new java.io.File(ext, "dxvk19_auto").exists();

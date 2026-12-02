@@ -5,6 +5,7 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_main.h>  // Android: main() becomes SDL_main, called by SDLActivity
 #include <dirent.h>
+#include <sys/stat.h>
 #include <dlfcn.h>
 #include <sched.h>
 #include <signal.h>
@@ -167,6 +168,32 @@ void Fatal(const char* fmt, ...) {
     std::string msg = std::string(what) + "\n\nDetails are in mafia2-native.log.";
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mafia II", msg.c_str(), nullptr);
     _exit(1);
+}
+
+// Saves put into files/save_import/ (sav*.dat, profile.dat) are copied into the game's save folder at the start, then
+// the folder is renamed save_import.done. Android keeps an app's own files from other apps and adb, so a save from
+// another phone (or a backup) could not be put in place otherwise (#74).
+void ImportSaves() {
+    DIR* d = opendir("save_import");
+    if (!d) return;
+    const std::string dst = "userdata/2K Games/Mafia II/Saves/0/";
+    for (const char* p : {"userdata", "userdata/2K Games", "userdata/2K Games/Mafia II", "userdata/2K Games/Mafia II/Saves",
+                          "userdata/2K Games/Mafia II/Saves/0"})
+        mkdir(p, 0775);
+    int n = 0;
+    while (dirent* e = readdir(d)) {
+        std::string name = e->d_name;
+        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".dat") != 0) continue;
+        FILE* in = fopen(("save_import/" + name).c_str(), "rb");
+        FILE* out = in ? fopen((dst + name).c_str(), "wb") : nullptr;
+        char buf[65536];
+        for (size_t k; in && out && (k = fread(buf, 1, sizeof buf, in)) > 0;) fwrite(buf, 1, k, out);
+        if (in) fclose(in);
+        if (out) fclose(out), ++n;
+    }
+    closedir(d);
+    rename("save_import", "save_import.done");
+    Log("saves: %d file(s) imported from save_import into %s", n, dst.c_str());
 }
 
 uint32_t HostWindow();  // user32.cpp
@@ -336,6 +363,7 @@ int main(int argc, char** argv) {
     }
     if (chdir(base) != 0) return 1;
     g_data_dir = base;
+    ImportSaves();
     setenv("DXVK_STATE_CACHE_PATH", base, 0);
     setenv("DXVK_LOG_PATH", base, 0);
     // Turnip's disk cache: Android apps have no HOME, so without this Mesa compiles every pipeline again each run (#31:

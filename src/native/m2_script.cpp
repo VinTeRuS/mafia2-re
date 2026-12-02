@@ -186,6 +186,15 @@ extern "C" void Hook_GameTick(Ctx* c) {
         Log("lua: state %08x gone", s_good);
         s_good = 0;
     }
+    // A state the game stopped running (a mission change) can still look alive: waiting for it kept the last player
+    // state forever, the controls stayed in the car layout on foot (#60). Not run for ~4 s: find the new one.
+    static uint64_t s_good_seen = 0;
+    if (s_good && L == s_good) s_good_seen = frame;
+    if (s_good && frame - s_good_seen > 120) {
+        Log("lua: state %08x not run for %llu frames, looking for the new one", s_good,
+            (unsigned long long)(frame - s_good_seen));
+        s_good = 0;
+    }
     static const bool s_touch_state = SettingInt("touch_state", 1) != 0;  // 0: the controls never ask the game
     if (s_touch_state && !s_good) {
         t_inside = true;
@@ -196,6 +205,7 @@ extern "C" void Hook_GameTick(Ctx* c) {
             if (frame - k.since < 300 || k.L != L) continue;
             if (UpdateState(c, k.L, false) & 1) {
                 s_good = k.L;
+                s_good_seen = frame;
                 Log("lua: player found in state %08x", s_good);
             }
         }

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -82,6 +83,22 @@ void TaskState(int tid, char* state, uint64_t* cpu, uint64_t* runq) {
     }
 }
 
+// DXVK's log (DXVK_LOG_PATH, named after the process) mentions a lost device.
+bool DeviceLostInDxvkLog() {
+    const char* dir = getenv("DXVK_LOG_PATH");
+    for (const char* name : {"app_process64_d3d9.log", "mafia2-native_d3d9.log"}) {
+        std::string path = std::string(dir ? dir : ".") + "/" + name;
+        FILE* f = fopen(path.c_str(), "r");
+        if (!f) continue;
+        char line[512];
+        bool lost = false;
+        while (!lost && fgets(line, sizeof line, f)) lost = strstr(line, "VK_ERROR_DEVICE_LOST") != nullptr;
+        fclose(f);
+        if (lost) return true;
+    }
+    return false;
+}
+
 void Run(int seconds) {
     uint64_t last = g_frames->load();
     int still = 0;  // 100 ms steps without a new frame
@@ -133,6 +150,15 @@ void Run(int seconds) {
                     TaskState(otid, &ost, &oc, &orq);
                     if (oc > oc0 && oc - oc0 > most) most = oc - oc0, busiest = otid;
                 }
+                // the game's render thread (it calls Present): what the game thread waits for is often its progress
+                if (int rt = int(g_render_tid.load(std::memory_order_relaxed)); rt && rt != tid && rt != busiest) {
+                    char rst;
+                    uint64_t rc, rrq;
+                    TaskState(rt, &rst, &rc, &rrq);
+                    Log("stall watch: render thread %d state %c", rt, rst);
+                    tgkill(getpid(), rt, SIGUSR2);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
                 if (busiest) {
                     char bst;
                     uint64_t bc, brq;
@@ -161,6 +187,20 @@ void Run(int seconds) {
         for (const Registered& r : threads) {
             tgkill(getpid(), r.tid, SIGUSR2);  // by tid: a thread that has exited is just skipped (ESRCH)
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        // The GPU driver crashed (DXVK logs VK_ERROR_DEVICE_LOST; #70: Turnip on an Adreno 642L in one scene): the game
+        // would wait for the GPU forever. Say so and end instead.
+        if (DeviceLostInDxvkLog()) {
+            StartupFailure("The GPU driver crashed in this scene (VK_ERROR_DEVICE_LOST), so the game cannot go on.\n\n"
+                           "On Adreno: add turnip_debug = sysmem to mafia2re.ini (Android/data/com.mafia2re.game/files/), "
+                           "or load another driver in the gear menu → System → GPU driver. Your progress is in the last save.");
+        }
+        // which object each blocked thread waits on (an event nobody sets, a semaphore at 0, a mutex's owner): #74
+        std::string waits = DescribeWaits();
+        for (size_t a = 0, b; a < waits.size(); a = b + 1) {
+            b = waits.find('\n', a);
+            if (b == std::string::npos) b = waits.size();
+            if (b > a) Log("%s", waits.substr(a, b - a).c_str());
         }
     }
 }
