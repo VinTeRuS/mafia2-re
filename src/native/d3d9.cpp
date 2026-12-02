@@ -1415,14 +1415,16 @@ M(IDirect3DDevice9, Present) {
 #ifdef __ANDROID__
         // No limit chosen: the screen's 60 when the game keeps up, else an even 30. A phone that renders 25-40 fps
         // showed frames of 25 and 40 ms in turn, which looks like constant small hitches; 33 ms each is smoother.
-        // Frame work (Present to Present, without this wait) is averaged: 30 when it is over 21 ms, 60 again under 13 ms.
+        // Frame work (Present to Present, without this wait) is averaged: 30 when it is over 26 ms, 60 again under 19 ms.
         static const bool adaptive = SettingInt("fps_pacing", 1) != 0;
         static double work_ms = 16.0;
         static int pace = 60;
         work_ms += (std::chrono::duration<double, std::milli>(now - last_end).count() - work_ms) * 0.05;
         static auto switched = now;
         if (adaptive && chosen <= 0 && now - switched > std::chrono::seconds(3)) {  // no flapping on loading screens
-            int want = pace == 60 ? (work_ms > 21.0 ? 30 : 60) : (work_ms < 13.0 ? 60 : 30);
+            // 30 only where the game runs about 30 anyway (below ~38 fps): an Adreno 830 at ~45 fps (22 ms) was held
+            // at 30 by a 21 ms threshold (#48)
+            int want = pace == 60 ? (work_ms > 26.0 ? 30 : 60) : (work_ms < 19.0 ? 60 : 30);
             if (want != pace) {
                 Log("pacing: %d fps (frames took %.1f ms on average)", want, work_ms);
                 pace = want;
