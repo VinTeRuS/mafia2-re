@@ -59,7 +59,7 @@ Most settings are in the gear menu. A few more go into `Android/data/com.mafia2r
 - `input_log = 1`: logs each second the mouse and gamepad input the game received (for camera or aiming bugs).
 - `fps_pacing = 0`: with "FPS limit: None" the game shows frames at an even 30 when it cannot keep 60 (smoother than
   25-40); this turns that off.
-- Saves from another phone or a backup: put the `.dat` files into `Android/data/com.mafia2re.game/files/save_import/`;
+- Saves from another phone or a backup: put the `.dat` files into `Android/data/com.mafia2re.game/files/save_import/` or into a `save_import` folder inside the game folder (`Mafia II/save_import/`, easier to reach with the Files app);
   the next start copies them into the game's save folder.
 - `city_density = N`: ambient cars around the player in percent (default by the graphics preset: 50/75/100).
 - `dxvk_config = dxvk.numCompilerThreads = 4`: fewer shader compiler threads.

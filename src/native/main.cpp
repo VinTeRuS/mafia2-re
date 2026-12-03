@@ -171,10 +171,17 @@ void Fatal(const char* fmt, ...) {
 }
 
 // Saves put into files/save_import/ (sav*.dat, profile.dat) are copied into the game's save folder at the start, then
-// the folder is renamed save_import.done. Android keeps an app's own files from other apps and adb, so a save from
-// another phone (or a backup) could not be put in place otherwise (#74).
-void ImportSaves() {
-    DIR* d = opendir("save_import");
+// the folder is renamed save_import.done-<time>. Android keeps an app's own files from other apps and adb, so a save from
+// another phone (or a backup) could not be put in place otherwise (#74). The game folder's save_import/ too: the Files
+// app cannot open Android/data, but can open "Mafia II" in the phone's storage (#83).
+void ImportSaves(const std::string& src = "save_import") {
+    // renamed first: a folder that cannot be renamed would otherwise overwrite the progress at every start
+    const std::string done = src + ".done-" + std::to_string(time(nullptr));
+    if (rename(src.c_str(), done.c_str()) != 0) {
+        if (errno != ENOENT) Log("saves: %s not imported, cannot rename it: %s", src.c_str(), strerror(errno));
+        return;
+    }
+    DIR* d = opendir(done.c_str());
     if (!d) return;
     const std::string dst = "userdata/2K Games/Mafia II/Saves/0/";
     for (const char* p : {"userdata", "userdata/2K Games", "userdata/2K Games/Mafia II", "userdata/2K Games/Mafia II/Saves",
@@ -184,7 +191,7 @@ void ImportSaves() {
     while (dirent* e = readdir(d)) {
         std::string name = e->d_name;
         if (name.size() < 5 || name.compare(name.size() - 4, 4, ".dat") != 0) continue;
-        FILE* in = fopen(("save_import/" + name).c_str(), "rb");
+        FILE* in = fopen((done + "/" + name).c_str(), "rb");
         FILE* out = in ? fopen((dst + name).c_str(), "wb") : nullptr;
         char buf[65536];
         for (size_t k; in && out && (k = fread(buf, 1, sizeof buf, in)) > 0;) fwrite(buf, 1, k, out);
@@ -192,8 +199,7 @@ void ImportSaves() {
         if (out) fclose(out), ++n;
     }
     closedir(d);
-    rename("save_import", "save_import.done");
-    Log("saves: %d file(s) imported from save_import into %s", n, dst.c_str());
+    Log("saves: %d file(s) imported from %s into %s", n, src.c_str(), dst.c_str());
 }
 
 uint32_t HostWindow();  // user32.cpp
@@ -378,6 +384,7 @@ int main(int argc, char** argv) {
         android_game = std::string(base) + "/game";
         g_game_dir = android_game.c_str();
     }
+    ImportSaves(std::string(g_game_dir) + "/save_import");
     if (std::string exe = std::string(g_game_dir) + "/pc/mafia2.exe"; access(exe.c_str(), R_OK) != 0) {
         std::string msg = "Cannot read " + exe + " (" + strerror(errno) + ").\nCopy the game files there.";
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kCredit, msg.c_str(), nullptr);

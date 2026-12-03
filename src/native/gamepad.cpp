@@ -213,7 +213,9 @@ void x_XInputGetState(Ctx* c) {
             if (SDL_JoystickGetButton(js, i)) rbuttons |= 1u << i;
         uint32_t now = SDL_GetTicks();
         if (now - since >= 1000) {
-            if (hi[0] || hi[1] || lo[2] < -3000 || hi[2] > 3000 || lo[3] < -3000 || hi[3] > 3000) {
+            bool raw_moved = false;  // any raw axis off centre: the mapped values miss axes the mapping does not use (#82)
+            for (int i = 0; i < naxes; ++i) raw_moved |= rlo[i] < -3000 || rhi[i] > 3000;
+            if (raw_moved || hi[0] || hi[1] || lo[2] < -3000 || hi[2] > 3000 || lo[3] < -3000 || hi[3] > 3000) {
                 Log("input: pad in 1 s: LT %d..%d RT %d..%d RX %d..%d RY %d..%d, right stick max step %d, %d jumps over 40000",
                     lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3], max_step, jumps);
                 std::string raw;
