@@ -1419,7 +1419,10 @@ M(IDirect3DDevice9, Present) {
         static const bool adaptive = SettingInt("fps_pacing", 1) != 0;
         static double work_ms = 16.0;
         static int pace = 60;
-        work_ms += (std::chrono::duration<double, std::milli>(now - last_end).count() - work_ms) * 0.05;
+        // A hitch counts as 40 ms at most: 50-300 ms streaming hitches in an empty room flipped an Adreno 830 that
+        // renders it in 9 ms to 30 for seconds, over and over (#48).
+        const double sample_ms = std::min(40.0, std::chrono::duration<double, std::milli>(now - last_end).count());
+        work_ms += (sample_ms - work_ms) * 0.05;
         static auto switched = now;
         if (adaptive && chosen <= 0 && now - switched > std::chrono::seconds(3)) {  // no flapping on loading screens
             // 30 only where the game runs about 30 anyway (below ~38 fps): an Adreno 830 at ~45 fps (22 ms) was held
