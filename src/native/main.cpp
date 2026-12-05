@@ -209,6 +209,7 @@ void StartWatchdog(std::atomic<uint64_t>* frames);  // watchdog.cpp
 extern std::atomic<uint64_t> g_frames;  // d3d9.cpp
 void InitD3D9Bridge();  // d3d9.cpp
 void SelectVulkanDriver();  // vulkan_driver.cpp
+bool IsAdreno();  // vulkan_driver.cpp
 void InitInput();  // input.cpp
 void StartProfiler();  // profiler.cpp
 void ForwardInput(const SDL_Event& e);
@@ -418,6 +419,15 @@ int main(int argc, char** argv) {
         for (char& ch : dc) ch = ch == ',' ? ';' : ch;
         setenv("DXVK_CONFIG", dc.c_str(), 0);
     }
+#ifdef __ANDROID__
+    // Turnip has graphics pipeline libraries, so DXVK keeps building optimized pipelines in the background: 2.5-4 cores
+    // of an Adreno 740 for the whole session while the render thread was 30% busy (#31; heat, lower clocks, slower than
+    // Mali phones that have no GPL). dxvk_compiler_threads caps that (Adreno default 2, 0 = DXVK's own count).
+    if (!getenv("DXVK_CONFIG")) {
+        const int threads = SettingInt("dxvk_compiler_threads", IsAdreno() ? 2 : 0);
+        if (threads > 0) setenv("DXVK_CONFIG", ("dxvk.numCompilerThreads = " + std::to_string(threads)).c_str(), 1);
+    }
+#endif
     // DXVK's compiler thread count and GPL use are internal to it (not queryable without patching): log what we can set;
     // the perf line's "dxvk-shader" thread group shows the real thread count.
     // The panel's choices in one line: reports often say "30 fps" where the cause is a limit or battery saver (#31).

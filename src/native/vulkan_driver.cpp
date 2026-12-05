@@ -254,6 +254,8 @@ std::string FailedBefore() {
 
 }  // namespace
 
+bool IsAdreno() { return GpuModel().rfind("Adreno", 0) == 0; }  // main.cpp: DXVK compiler threads (#31)
+
 void VulkanDriverAbandon() { g_turnip_pending = false; }
 
 void VulkanDriverConfirm() {
