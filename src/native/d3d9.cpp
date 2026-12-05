@@ -780,7 +780,22 @@ HRESULT AdaptedLockRect(void* tex, uint32_t sub, const TexAdapt& a, UINT level, 
     return D3D_OK;
 }
 
-std::atomic<uint64_t> g_decode_ns{0}, g_decode_kb{0};  // DXT decoding time and decoded size, for the perf line
+std::atomic<uint64_t> g_decode_ns{0}, g_decode_kb{0};
+// Vulkan wants each vertex attribute's address aligned to its component size, D3D9 allows any stream offset/stride and
+// element offset. Counted to see whether the game relies on that (#31: spikes from characters on Adreno 7xx only).
+std::atomic<uint32_t> g_vb_unaligned{0};
+void StreamAlignNote(uint32_t offset, uint32_t stride) {
+    if ((offset | stride) & 3) {
+        if (g_vb_unaligned.fetch_add(1, std::memory_order_relaxed) == 0) Log("d3d9: first unaligned stream bind: offset %u stride %u", offset, stride);
+    }
+}
+void DeclAlignNote(const D3DVERTEXELEMENT9* e) {
+    static std::atomic<int> logged{0};
+    if (!e) return;
+    for (; e->Stream != 0xff; ++e)
+        if ((e->Offset & 3) && logged.fetch_add(1) < 20)
+            Log("d3d9: vertex element at unaligned offset: stream %u offset %u type %u usage %u/%u", e->Stream, e->Offset, e->Type, e->Usage, e->UsageIndex);
+}  // DXT decoding time and decoded size, for the perf line
 
 // Large levels are decoded on several cores at once (block rows split between threads): a streamed 2048x2048 level
 // took the render thread tens of ms on one core of a Mali phone. Same bytes as one DecodeDxt call.
@@ -1561,10 +1576,10 @@ M(IDirect3DDevice9, Present) {
             LogCpuByThread(secs);
             last_thread = thread_s;
             last_proc = proc_s;
-            Log("perf: frame %llu, %.1f fps, lock copies %llu MB in %llu locks, %llu ms, occlusion not ready %u, cube-face draws dropped %u, shadow draws dropped %u, DXT decode %llu ms for %llu MB", (unsigned long long)frame, double(frame - last_frame) / secs,
+            Log("perf: frame %llu, %.1f fps, lock copies %llu MB in %llu locks, %llu ms, occlusion not ready %u, cube-face draws dropped %u, shadow draws dropped %u, DXT decode %llu ms for %llu MB, unaligned stream binds %u", (unsigned long long)frame, double(frame - last_frame) / secs,
                 (unsigned long long)(g_shadow_bytes.exchange(0) >> 20), (unsigned long long)g_shadow_calls.exchange(0), (unsigned long long)(g_shadow_ns.exchange(0) / 1000000),
                 g_occ_pending_total.exchange(0), g_env_skipped.exchange(0), g_shadow_skipped.exchange(0),
-                (unsigned long long)(g_decode_ns.exchange(0) / 1000000), (unsigned long long)(g_decode_kb.exchange(0) >> 10));
+                (unsigned long long)(g_decode_ns.exchange(0) / 1000000), (unsigned long long)(g_decode_kb.exchange(0) >> 10), g_vb_unaligned.exchange(0));
             last = now;
             last_frame = frame;
         }

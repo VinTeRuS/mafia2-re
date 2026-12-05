@@ -420,6 +420,10 @@ int main(int argc, char** argv) {
     }
     // DXVK's compiler thread count and GPL use are internal to it (not queryable without patching): log what we can set;
     // the perf line's "dxvk-shader" thread group shows the real thread count.
+    // The panel's choices in one line: reports often say "30 fps" where the cause is a limit or battery saver (#31).
+    Log("settings: fps_limit %d, fps_pacing %d, battery_saver %d, big_cores %d, render_height %d, game_detail %d, texture_skip_mips %d",
+        SettingInt("fps_limit", 0), SettingInt("fps_pacing", 1), SettingInt("battery_saver", 0), SettingInt("big_cores", 1),
+        SettingInt("render_height", 540), SettingInt("game_detail", 0), SettingInt("texture_skip_mips", -1));
     Log("dxvk: %d cpus, DXVK_CONFIG='%s' (numCompilerThreads/GPL unset = DXVK defaults)", int(sysconf(_SC_NPROCESSORS_ONLN)),
         getenv("DXVK_CONFIG") ? getenv("DXVK_CONFIG") : "");
 #ifdef __ANDROID__
