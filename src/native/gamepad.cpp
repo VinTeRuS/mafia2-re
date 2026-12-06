@@ -50,6 +50,14 @@ bool AddFallbackMapping(int j) {
     char guid[64];
     SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(j), guid, sizeof guid);
     std::string m = std::string(guid) + "," + name + ",";
+    // pad_mapping in mafia2re.ini: the SDL mapping after "guid,name," for pads the guess below gets wrong (#82)
+    const std::string own = Setting("pad_mapping", "");
+    if (!own.empty()) {
+        m += own;
+        const int r = SDL_GameControllerAddMapping(m.c_str());
+        Log("xinput: joystick \"%s\" given pad_mapping (%d): %s", name, r, m.c_str());
+        return r >= 0 && SDL_IsGameController(j);
+    }
     if (buttons > 24) {  // BUTTON_n keys
         m += "y:b20,b:b21,a:b22,x:b23,lefttrigger:b24,righttrigger:b25,leftshoulder:b26,rightshoulder:b27,back:b28,"
              "start:b29,leftstick:b30,rightstick:b31,";
@@ -95,6 +103,18 @@ SDL_GameController* Pad(uint32_t index) {
                 if (p && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(p)) == id) used = true;
             }
             if (used) continue;
+            // Xiaomi/Poco fingerprint readers ("uinput-goodix", "uinput-fpc") come as a pad with one button and no
+            // sticks; taking slot 0 they left the real pad in slot 1, which the game never reads (#93 #95).
+            if (char* mapping = SDL_GameControllerMappingForDeviceIndex(j)) {
+                const bool sticks = strstr(mapping, "leftx:") != nullptr;
+                if (!sticks) {
+                    static std::set<SDL_JoystickID> skipped_log;
+                    if (skipped_log.insert(id).second) Log("xinput: \"%s\" has no sticks, not used as a pad", SDL_JoystickNameForIndex(j));
+                    SDL_free(mapping);
+                    continue;
+                }
+                SDL_free(mapping);
+            }
             g_pads[index] = SDL_GameControllerOpen(j);
             if (g_pads[index]) {  // the mapping shows which Android axes SDL reads as each stick and trigger (#34)
                 char* m = SDL_GameControllerMapping(g_pads[index]);
@@ -192,11 +212,30 @@ void x_XInputGetState(Ctx* c) {
         max_step = std::max(max_step, step);
         if (step > 40000) ++jumps;
         prev_rx = v[2], prev_ry = v[3];
+        // The joystick's own axes and buttons behind the mapping: which axis a generic pad's right stick really is (#82)
+        static int rlo[8] = {32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767}, rhi[8] = {-32768, -32768, -32768, -32768, -32768, -32768, -32768, -32768};
+        static uint32_t rbuttons = 0;
+        SDL_Joystick* js = SDL_GameControllerGetJoystick(p);
+        const int naxes = std::min(8, SDL_JoystickNumAxes(js));
+        for (int i = 0; i < naxes; ++i) {
+            int a = SDL_JoystickGetAxis(js, i);
+            rlo[i] = std::min(rlo[i], a), rhi[i] = std::max(rhi[i], a);
+        }
+        for (int i = 0; i < std::min(32, SDL_JoystickNumButtons(js)); ++i)
+            if (SDL_JoystickGetButton(js, i)) rbuttons |= 1u << i;
         uint32_t now = SDL_GetTicks();
         if (now - since >= 1000) {
-            if (hi[0] || hi[1] || lo[2] < -3000 || hi[2] > 3000 || lo[3] < -3000 || hi[3] > 3000)
+            bool raw_moved = false;  // any raw axis off centre: the mapped values miss axes the mapping does not use (#82)
+            for (int i = 0; i < naxes; ++i) raw_moved |= rlo[i] < -3000 || rhi[i] > 3000;
+            if (raw_moved || hi[0] || hi[1] || lo[2] < -3000 || hi[2] > 3000 || lo[3] < -3000 || hi[3] > 3000) {
                 Log("input: pad in 1 s: LT %d..%d RT %d..%d RX %d..%d RY %d..%d, right stick max step %d, %d jumps over 40000",
                     lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3], max_step, jumps);
+                std::string raw;
+                for (int i = 0; i < naxes; ++i) raw += " a" + std::to_string(i) + " " + std::to_string(rlo[i]) + ".." + std::to_string(rhi[i]);
+                Log("input: raw axes%s, buttons pressed %08x", raw.c_str(), rbuttons);
+            }
+            for (int i = 0; i < 8; ++i) rlo[i] = 32767, rhi[i] = -32768;
+            rbuttons = 0;
             max_step = jumps = 0;
             for (int i = 0; i < 4; ++i) lo[i] = i < 2 ? 255 : 32767, hi[i] = i < 2 ? 0 : -32768;
             since = now;

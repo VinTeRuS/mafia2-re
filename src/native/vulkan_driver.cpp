@@ -254,6 +254,7 @@ std::string FailedBefore() {
 
 }  // namespace
 
+
 void VulkanDriverAbandon() { g_turnip_pending = false; }
 
 void VulkanDriverConfirm() {

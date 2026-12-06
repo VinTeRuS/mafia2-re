@@ -780,6 +780,34 @@ HRESULT AdaptedLockRect(void* tex, uint32_t sub, const TexAdapt& a, UINT level, 
     return D3D_OK;
 }
 
+std::atomic<uint64_t> g_decode_ns{0}, g_decode_kb{0};  // DXT decoding time and decoded size, for the perf line
+
+// Large levels are decoded on several cores at once (block rows split between threads): a streamed 2048x2048 level
+// took the render thread tens of ms on one core of a Mali phone. Same bytes as one DecodeDxt call.
+void DecodeDxtParallel(D3DFORMAT f, const uint8_t* src, UINT pitch, UINT w, UINT h, uint8_t* dst, INT dst_pitch,
+                       D3DFORMAT dst_format) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const UINT rows = (h + 3) / 4;
+    static const int max_threads = std::max(1, SettingInt("decode_threads", 4));
+    const UINT parts = w * h >= 256 * 256 ? std::min<UINT>(UINT(max_threads), rows) : 1;
+    if (parts <= 1) {
+        DecodeDxt(f, src, pitch, w, h, dst, dst_pitch, dst_format);
+    } else {
+        auto part = [&](UINT i) {
+            const UINT r0 = rows * i / parts, r1 = rows * (i + 1) / parts;
+            DecodeDxt(f, src + r0 * pitch, pitch, w, std::min(h, r1 * 4) - r0 * 4, dst + INT(r0 * 4) * dst_pitch,
+                      dst_pitch, dst_format);
+        };
+        std::vector<std::thread> workers;
+        for (UINT i = 1; i < parts; ++i) workers.emplace_back(part, i);
+        part(0);
+        for (auto& t : workers) t.join();
+    }
+    g_decode_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                          std::memory_order_relaxed);
+    g_decode_kb.fetch_add(uint64_t(w) * h * 4 / 1024, std::memory_order_relaxed);
+}
+
 // Returns true when the lock was a decoded or dropped one (the host level, if any, must still be unlocked).
 bool AdaptedUnlock(void* tex, uint32_t sub, bool* host_locked) {
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
@@ -789,7 +817,7 @@ bool AdaptedUnlock(void* tex, uint32_t sub, bool* host_locked) {
     *host_locked = l.host != nullptr;
     if (l.host) {
         std::shared_lock<std::shared_mutex> copying(g_copy_rw);  // a release waits for this write (see g_copy_rw)
-        DecodeDxt(l.format, Ptr<uint8_t>(l.guest), l.pitch, l.width, l.height, l.host, l.host_pitch, l.decode_format);
+        DecodeDxtParallel(l.format, Ptr<uint8_t>(l.guest), l.pitch, l.width, l.height, l.host, l.host_pitch, l.decode_format);
         l.host = nullptr;
     }
     return true;
@@ -1419,7 +1447,10 @@ M(IDirect3DDevice9, Present) {
         static const bool adaptive = SettingInt("fps_pacing", 1) != 0;
         static double work_ms = 16.0;
         static int pace = 60;
-        work_ms += (std::chrono::duration<double, std::milli>(now - last_end).count() - work_ms) * 0.05;
+        // A hitch counts as 40 ms at most: 50-300 ms streaming hitches in an empty room flipped an Adreno 830 that
+        // renders it in 9 ms to 30 for seconds, over and over (#48).
+        const double sample_ms = std::min(40.0, std::chrono::duration<double, std::milli>(now - last_end).count());
+        work_ms += (sample_ms - work_ms) * 0.05;
         static auto switched = now;
         if (adaptive && chosen <= 0 && now - switched > std::chrono::seconds(3)) {  // no flapping on loading screens
             // 30 only where the game runs about 30 anyway (below ~38 fps): an Adreno 830 at ~45 fps (22 ms) was held
@@ -1530,9 +1561,10 @@ M(IDirect3DDevice9, Present) {
             LogCpuByThread(secs);
             last_thread = thread_s;
             last_proc = proc_s;
-            Log("perf: frame %llu, %.1f fps, lock copies %llu MB in %llu locks, %llu ms, occlusion not ready %u, cube-face draws dropped %u, shadow draws dropped %u", (unsigned long long)frame, double(frame - last_frame) / secs,
+            Log("perf: frame %llu, %.1f fps, lock copies %llu MB in %llu locks, %llu ms, occlusion not ready %u, cube-face draws dropped %u, shadow draws dropped %u, DXT decode %llu ms for %llu MB", (unsigned long long)frame, double(frame - last_frame) / secs,
                 (unsigned long long)(g_shadow_bytes.exchange(0) >> 20), (unsigned long long)g_shadow_calls.exchange(0), (unsigned long long)(g_shadow_ns.exchange(0) / 1000000),
-                g_occ_pending_total.exchange(0), g_env_skipped.exchange(0), g_shadow_skipped.exchange(0));
+                g_occ_pending_total.exchange(0), g_env_skipped.exchange(0), g_shadow_skipped.exchange(0),
+                (unsigned long long)(g_decode_ns.exchange(0) / 1000000), (unsigned long long)(g_decode_kb.exchange(0) >> 10));
             last = now;
             last_frame = frame;
         }
