@@ -219,14 +219,16 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         new Setting("Руль в машине", "ui_steer_buttons", new String[] {"Стик", "Кнопки"}, new int[] {0, 1}, false),
         // on foot the stick is an analog stick (a small tilt walks, #64 #53) instead of the W/A/S/D keys
         new Setting("Шаг лёгким наклоном", "ui_analog_walk", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
+        // some phones report the gyroscope in the opposite frame: both axes turned the camera the wrong way (#96)
+        new Setting("Инверсия гироскопа", "ui_gyro_invert", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
     };
-    private static final int[] DEFAULTS = {0, 2, 0, 0, 2, 1, 1, 0, 0, 1, 2, 0, 0, -1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};  // -1: from the phone's language
-    private static final int LANG = 13, AIM_TOGGLE = 15, GYRO = 16, LABELS = 17, MOUSE_CAPTURE = 20, GPU_DRIVER = 22, STEER = 23, ANALOG_WALK = 24;
+    private static final int[] DEFAULTS = {0, 2, 0, 0, 2, 1, 1, 0, 0, 1, 2, 0, 0, -1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};  // -1: from the phone's language
+    private static final int LANG = 13, AIM_TOGGLE = 15, GYRO = 16, LABELS = 17, MOUSE_CAPTURE = 20, GPU_DRIVER = 22, STEER = 23, ANALOG_WALK = 24, GYRO_INVERT = 25;
     // The panel's tabs and the settings (indices above) each shows, in order.
     private static final String[] TAB_NAMES = {"Графика", "Управление", "Интерфейс", "Система"};
     private static final int[][] TABS = {
         {12, 0, 1, 19, 18, 2, 3},
-        {15, 16, 10, 11, 9, 24, 23, 6, 20},
+        {15, 16, 25, 10, 11, 9, 24, 23, 6, 20},
         {13, 14, 4, 5, 17, 7, 8},
         {22, 21},
     };
@@ -259,6 +261,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     }
 
     private int gyroMode;
+    private boolean gyroInvert;
     private boolean gyroOn;
     private long gyroLast;
 
@@ -294,7 +297,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         // device axes to the landscape screen's: rotation 90 has the device's top on the left, 270 on the right
         boolean r270 = getDisplay() != null && getDisplay().getRotation() == Surface.ROTATION_270;
         float aroundRight = r270 ? -e.values[1] : e.values[1], aroundUp = r270 ? e.values[0] : -e.values[0];
-        float g = 800f * camGain * dt;  // pixels a radian, like a fast drag
+        float g = 800f * camGain * dt * (gyroInvert ? -1 : 1);  // pixels a radian, like a fast drag
         noteSource(true, -aroundUp * g, -aroundRight * g);
         mouseMoveBy(-aroundUp * g, -aroundRight * g * (invertY ? -1 : 1));
     }
@@ -318,7 +321,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             "* после перезапуска", "* applies after restart", "СБРОС", "RESET", "ГОТОВО", "DONE", "СТИК", "STICK",
             "Перетаскивайте кнопки и стик, нажмите на кнопку, чтобы изменить её размер",
             "Drag the buttons and the stick, tap one to resize it",
-            "Поддержать на Patreon", "Support on Patreon", "Отправить логи", "Send logs", "Шаг лёгким наклоном", "Walk on a small tilt", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
+            "Поддержать на Patreon", "Support on Patreon", "Отправить логи", "Send logs", "Шаг лёгким наклоном", "Walk on a small tilt", "Инверсия гироскопа", "Invert gyro", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
             "РУЛЬ ВЛЕВО", "STEER LEFT", "РУЛЬ ВПРАВО", "STEER RIGHT", "Графика", "Graphics", "Управление", "Controls", "Интерфейс", "Interface", "Система", "System",
             "GPU-драйвер", "GPU driver", "Встроенный", "Built-in", "Свой", "Custom",
             "Свой драйвер: файл .so или .zip (PanVK для Mali, Turnip для Adreno)", "Custom driver: a .so or .zip file (PanVK for Mali, Turnip for Adreno)",
@@ -504,6 +507,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         english = settings[LANG].value() == 1;
         aimToggle = settings[AIM_TOGGLE].value() == 1;
         gyroMode = settings[GYRO].value();
+        gyroInvert = settings[GYRO_INVERT].value() == 1;
         showLabels = settings[LABELS].value() == 1;
         mouseCapture = settings[MOUSE_CAPTURE].value() == 1;
         steerButtons = settings[STEER].value() == 1;
