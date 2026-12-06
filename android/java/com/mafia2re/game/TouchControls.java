@@ -318,7 +318,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             "* после перезапуска", "* applies after restart", "СБРОС", "RESET", "ГОТОВО", "DONE", "СТИК", "STICK",
             "Перетаскивайте кнопки и стик, нажмите на кнопку, чтобы изменить её размер",
             "Drag the buttons and the stick, tap one to resize it",
-            "Поддержать на Patreon", "Support on Patreon", "Шаг лёгким наклоном", "Walk on a small tilt", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
+            "Поддержать на Patreon", "Support on Patreon", "Отправить логи", "Send logs", "Шаг лёгким наклоном", "Walk on a small tilt", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
             "РУЛЬ ВЛЕВО", "STEER LEFT", "РУЛЬ ВПРАВО", "STEER RIGHT", "Графика", "Graphics", "Управление", "Controls", "Интерфейс", "Interface", "Система", "System",
             "GPU-драйвер", "GPU driver", "Встроенный", "Built-in", "Свой", "Custom",
             "Свой драйвер: файл .so или .zip (PanVK для Mali, Turnip для Adreno)", "Custom driver: a .so or .zip file (PanVK for Mali, Turnip for Adreno)",
@@ -345,6 +345,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     private final RectF doneRect = new RectF(), resetRect = new RectF();
     private final RectF smallerRect = new RectF(), biggerRect = new RectF();
     private final RectF supportRect = new RectF();  // the "Support on Patreon" link in the settings panel
+    private final RectF logsRect = new RectF();  // "Send logs" next to it: zips the logs and opens the share sheet
     private Button selected;          // the button (or stick) the size buttons act on
     private boolean selectedStick;
     private float stickSize = 1;
@@ -1036,6 +1037,10 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             startEditing();
             return;
         }
+        if (logsRect.contains(x, y)) {
+            LogSender.send(getContext());
+            return;
+        }
         if (supportRect.contains(x, y)) {
             SetupActivity.openSupport(getContext());
             return;
@@ -1490,6 +1495,12 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         c.drawText(support, panel.right - pad, panel.top + 34 * density, text);
         float sw = text.measureText(support);
         supportRect.set(panel.right - pad - sw - 8 * density, panel.top + 14 * density, panel.right - pad + 8 * density,
+                panel.top + 44 * density);
+        text.setColor(0xccffffff);
+        String logs = tr("Отправить логи");
+        float lx = panel.right - pad - sw - 28 * density;
+        c.drawText(logs, lx, panel.top + 34 * density, text);
+        logsRect.set(lx - text.measureText(logs) - 8 * density, panel.top + 14 * density, lx + 8 * density,
                 panel.top + 44 * density);
         // tabs
         text.setTextAlign(Paint.Align.CENTER);

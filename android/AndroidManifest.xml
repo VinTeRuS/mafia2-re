@@ -56,5 +56,10 @@
             android:launchMode="singleInstance"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true" />
+        <provider
+            android:name="com.mafia2re.game.LogSender"
+            android:authorities="com.mafia2re.game.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
