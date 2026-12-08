@@ -85,8 +85,10 @@ public class GameActivity extends SDLActivity {
     }
 
     /** A value from mafia2re.ini (the native side reads the same file), "" when unset. */
-    private String iniValue(String key) {
-        java.io.File dir = getExternalFilesDir(null);
+    private String iniValue(String key) { return iniValue(this, key); }
+
+    static String iniValue(android.content.Context ctx, String key) {
+        java.io.File dir = ctx.getExternalFilesDir(null);
         if (dir == null) return "";
         try (BufferedReader r = new BufferedReader(new FileReader(new java.io.File(dir, "mafia2re.ini")))) {
             for (String line; (line = r.readLine()) != null;) {

@@ -108,7 +108,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     // (~180 dp) for the rarer ones; small system keys along the top right edge, left of the gear. Keys from the game's
     // manual (MANUAL.PDF, "Управление": car F enter/exit, Space handbrake, E horn, L speed limiter).
     private static final int FOOT = 1, CAR = 2, MENU = 4, MORE = 8, WEAP = 16;  // WEAP: the weapon row (ОРУЖИЕ open)
-    private final Button[] buttons = {
+    private Button[] buttons = {
         new Button("ПАУЗА", "pause", KeyEvent.KEYCODE_ESCAPE, 0, true, 92, false, 34, 17, FOOT | CAR | MENU),
         new Button("ОК", "ok", KeyEvent.KEYCODE_ENTER, 0, true, 136, false, 34, 17, MENU),
         new Button("КАРТА", "map", KeyEvent.KEYCODE_M, 0, true, 136, false, 34, 17, FOOT | CAR),
@@ -394,6 +394,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             }
             s.index = Math.max(0, Math.min(s.values.length - 1, prefs.getInt(s.key, def)));
         }
+        addModKeys(context);
         loadLayout();
         applyUiSettings();
         Typeface face = Typeface.create(Typeface.SERIF, Typeface.BOLD);
@@ -515,6 +516,20 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         updateMouseCapture(hasWindowFocus());
         updateGyro();
         layoutButtons(getWidth(), getHeight());
+    }
+
+    // mod_keys in mafia2re.ini ("F1 F2 G"): one button per key for mods bound to keys (Final Cut and others, #75),
+    // on foot and in a car, placed in a row on the left and movable in the layout editor like the others.
+    private void addModKeys(Context context) {
+        String[] keys = GameActivity.iniValue(context, "mod_keys").toUpperCase(java.util.Locale.ROOT).split("[\\s,]+");
+        java.util.List<Button> all = new java.util.ArrayList<>(java.util.Arrays.asList(buttons));
+        int n = 0;
+        for (String k : keys) {
+            int code = k.isEmpty() ? 0 : KeyEvent.keyCodeFromString("KEYCODE_" + k);
+            if (code <= 0 || n >= 12) continue;
+            all.add(new Button(k, "txt", code, 0, false, 40 + 46 * n++, false, 100, 17, FOOT | CAR));
+        }
+        buttons = all.toArray(new Button[0]);
     }
 
     private void loadLayout() {

@@ -63,6 +63,10 @@ Most settings are in the gear menu. A few more go into `Android/data/com.mafia2r
   wrong; `input_log = 1` logs which raw axes and buttons the pad sends.
 - `decode_threads = N`: cores used to decode DXT textures on GPUs without DXT support (Mali, PowerVR; default 4).
 - `dxvk_compiler_threads = N`: caps DXVK's shader compiler threads (default 0 = DXVK's own count).
+- Mods: files put under `Mafia II/mods/` with the game's folder layout (e.g. `mods/pc/sds/...`) are used instead of
+  the game's own, which stay untouched (delete `mods/` to undo). `.lua` files in `Mafia II/mods/scripts/` run in the
+  game's Lua after every mission load (like ScriptHook scripts, without ScriptHook's own functions; errors go to
+  `mafia2-native.log`). `mod_keys = F1 F2 G` adds a touch button for each key a mod uses.
 - Saves from another phone or a backup: put the `.dat` files into `Android/data/com.mafia2re.game/files/save_import/` or into a `save_import` folder inside the game folder (`Mafia II/save_import/`, easier to reach with the Files app);
   the next start copies them into the game's save folder.
 - `city_density = N`: ambient cars around the player in percent (default by the graphics preset: 50/75/100).

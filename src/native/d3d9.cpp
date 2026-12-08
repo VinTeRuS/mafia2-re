@@ -1197,12 +1197,14 @@ bool WaitForWindow(int) { return true; }
 // calls a second on the desktop). The answer is the same, but polling costs a whole core and battery on a phone:
 // only the first miss of a streak flushes (D3DGETDATA_FLUSH makes DXVK submit), later misses yield the core and,
 // for a longer wait, sleep a little.
+std::atomic<uint32_t> g_real_vendor{0};  // the host GPU's PCI vendor (0x5143 Qualcomm, 0x13b5 ARM)
 // fake_gpu = <vendor hex>:<device hex>:<description> (MAFIA2RE_FAKE_GPU): report another adapter to the game, to
 // reproduce on the desktop what the game does with a phone GPU (its configuration scripts pick settings by vendor
 // and device id).
 M(IDirect3D9, GetAdapterIdentifier) {
     auto* id = reinterpret_cast<D3DADAPTER_IDENTIFIER9*>(Ptr<void>(Arg(c, 3)));
     HRESULT r = Host<IDirect3D9>(Arg(c, 0))->GetAdapterIdentifier(Arg(c, 1), Arg(c, 2), id);
+    if (SUCCEEDED(r)) g_real_vendor.store(id->VendorId, std::memory_order_relaxed);  // before fake_gpu / the tier swap
     static const std::string fake = Setting("fake_gpu", "");
     if (SUCCEEDED(r) && !fake.empty()) {
         unsigned vendor = 0, device = 0;
@@ -1262,6 +1264,10 @@ extern std::atomic<uint32_t> g_occ_pending, g_occ_pending_total, g_env_skipped, 
 // the others (light coronas test their light's position against the depth buffer this way) keep their real result.
 // With query_nowait, a result that is not ready yet is answered with that query's previous result, not "visible":
 // "always visible" drew every lamp's glow through walls.
+// Misses of one occlusion query in one frame that mean the game spins on it. Was 64: with many lamps that was ~12k
+// GetData calls a frame and 4-10 fps on an Adreno 650 (#103, "occlusion not ready" 1.2M in 10 s); a query polled
+// once a frame never reaches 4.
+constexpr uint32_t kSpinMisses = 4;
 struct QueryState {
     bool faked = false;
     uint64_t miss_frame = ~0ull;  // the frame of the last "not ready", and how many in that frame (spin detection)
@@ -1317,7 +1323,7 @@ M(IDirect3DQuery9, GetData) {
     if (occ_honest && st && repoll_cache) {
         std::lock_guard<std::mutex> lock(g_query_mutex);
         const uint64_t frame = g_frames.load(std::memory_order_relaxed);
-        if (st->miss_frame == frame && st->misses_this_frame < 64) {
+        if (st->miss_frame == frame && st->misses_this_frame < kSpinMisses) {
             ++st->misses_this_frame;
             g_occ_pending.fetch_add(1, std::memory_order_relaxed);
             g_occ_pending_total.fetch_add(1, std::memory_order_relaxed);
@@ -1329,7 +1335,7 @@ M(IDirect3DQuery9, GetData) {
     HRESULT r = q->GetData(Ptr<void>(Arg(c, 1)), Arg(c, 2), wait_free ? 0 : flags);
     if (r == S_FALSE && occ_honest) { g_occ_pending.fetch_add(1, std::memory_order_relaxed); g_occ_pending_total.fetch_add(1, std::memory_order_relaxed); }
     // Some engine code (f_017ab360, in cutscenes and while streaming) spins on an occlusion query until it is ready,
-    // and on Mali that took 2-5 s a frame (render thread asleep in this loop, GPU idle). A query asked 64 times in one
+    // and on Mali that took 2-5 s a frame (render thread asleep in this loop, GPU idle). A query asked kSpinMisses times in one
     // frame is being spun on, not polled once a frame: answer "visible" so the frame goes on.
     bool spinning = false;
     if (r == S_FALSE && occ_honest && st) {
@@ -1337,7 +1343,7 @@ M(IDirect3DQuery9, GetData) {
         const uint64_t frame = g_frames.load(std::memory_order_relaxed);
         if (st->miss_frame == frame) ++st->misses_this_frame;
         else st->miss_frame = frame, st->misses_this_frame = 1;
-        spinning = st->misses_this_frame >= 64;
+        spinning = st->misses_this_frame >= kSpinMisses;
     }
     if (spinning && Arg(c, 1) && Arg(c, 2) >= 4) {
         W32(Arg(c, 1), 1000u);
@@ -2123,9 +2129,12 @@ void RtClassify() {
 // Dropped on Android; the queries then always report "visible" (GetData), so nothing is culled by mistake.
 // The same 32x32 target is also the dummy colour buffer of the shadow map passes (depth 512x512 / 1024x1024 D16):
 // those must be drawn, or the shadow maps stay cleared and light shines through walls.
+// Adreno draws the pass cheaply and needs it: with the answers faked "visible", lamp coronas shone through walls (#98
+// #100). Mali keeps skipping it (seconds a frame there).
+extern std::atomic<uint32_t> g_real_vendor;
 bool SkipOcclusionPass() {
 #ifdef __ANDROID__
-    static const bool on = SettingInt("skip_occlusion_pass", 1) != 0;
+    static const bool on = SettingInt("skip_occlusion_pass", g_real_vendor.load(std::memory_order_relaxed) == 0x5143 ? 0 : 1) != 0;
 #else
     static const bool on = SettingInt("skip_occlusion_pass", 0) != 0;
 #endif

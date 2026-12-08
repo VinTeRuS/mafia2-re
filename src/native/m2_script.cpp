@@ -2,11 +2,15 @@
 // Lua is on the stack; the state comes from the first lua_pcall. A chunk arrives as the file
 // lua_cmd.lua in the working folder and its result (or error) goes to lua_out.txt. Base for the multiplayer layer.
 #include <sys/stat.h>
+#include <strings.h>
+#include <dirent.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "guest.h"
 
@@ -224,6 +228,39 @@ extern "C" void Hook_GameTick(Ctx* c) {
         t_inside = true;
         UpdateState(c, g_L);
         t_inside = false;
+    }
+    // Script mods: every Mafia II/mods/scripts/*.lua, in name order, once per Lua state (a new state comes with each
+    // mission load). Like ScriptHook's scripts on the PC, minus ScriptHook's own functions.
+    static uint32_t s_mods_L = 0;
+    if (s_mods_L != g_L) {
+        s_mods_L = g_L;
+        const std::string dir = std::string(g_game_dir) + "/mods/scripts/";
+        std::vector<std::string> names;
+        if (DIR* d = opendir(dir.c_str())) {
+            while (dirent* e = readdir(d)) {
+                std::string n = e->d_name;
+                if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".lua") == 0) names.push_back(n);
+            }
+            closedir(d);
+        }
+        std::sort(names.begin(), names.end());
+        for (const std::string& n : names) {
+            std::string src;
+            if (FILE* m = fopen((dir + n).c_str(), "rb")) {
+                char buf[4096];
+                for (size_t k; (k = fread(buf, 1, sizeof buf, m)) > 0;) src.append(buf, k);
+                fclose(m);
+            }
+            // shortcut: one chunk is at most kBufSize (64 KiB) of guest buffer; split bigger mods into several files
+            if (src.size() >= kBufSize - 16) {
+                Log("mods: %s is %zu bytes, over the %u KiB limit: split it into several .lua files", n.c_str(), src.size(), kBufSize >> 10);
+                continue;
+            }
+            Log("mods: running %s (%zu bytes)", n.c_str(), src.size());
+            t_inside = true;
+            RunChunk(c, g_L, src);
+            t_inside = false;
+        }
     }
     FILE* f = fopen("lua_cmd.lua", "r");
     if (!f) return;

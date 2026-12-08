@@ -205,16 +205,32 @@ std::string HostPath(const char* win_path) {
         host = HostRootFor(full[0]);
         rest = full.substr(2);
     }
-    size_t i = 0;
-    while (i < rest.size()) {
-        if (rest[i] == '\\') {
-            ++i;
-            continue;
+    auto build = [&rest](std::string base) {
+        size_t i = 0;
+        while (i < rest.size()) {
+            if (rest[i] == '\\') {
+                ++i;
+                continue;
+            }
+            size_t j = rest.find('\\', i);
+            if (j == std::string::npos) j = rest.size();
+            base += "/" + MatchCase(base, rest.substr(i, j - i));
+            i = j;
         }
-        size_t j = rest.find('\\', i);
-        if (j == std::string::npos) j = rest.size();
-        host += "/" + MatchCase(host, rest.substr(i, j - i));
-        i = j;
+        return base;
+    };
+    const bool in_game = g_game_dir && host == g_game_dir;
+    host = build(host);
+    // File mods: a file under Mafia II/mods/ (same layout as the game folder, e.g. mods/pc/sds/...) is used instead of
+    // the game's own, which stays untouched; deleting the mods folder undoes the mod.
+    static const bool mods = [] {
+        struct stat st{};
+        return g_game_dir && stat((std::string(g_game_dir) + "/mods").c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    }();
+    if (mods && in_game) {
+        std::string m = build(std::string(g_game_dir) + "/mods");
+        struct stat st{};
+        if (stat(m.c_str(), &st) == 0 && S_ISREG(st.st_mode)) return m;
     }
     return host;
 }
