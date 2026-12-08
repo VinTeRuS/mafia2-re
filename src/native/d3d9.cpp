@@ -1197,12 +1197,14 @@ bool WaitForWindow(int) { return true; }
 // calls a second on the desktop). The answer is the same, but polling costs a whole core and battery on a phone:
 // only the first miss of a streak flushes (D3DGETDATA_FLUSH makes DXVK submit), later misses yield the core and,
 // for a longer wait, sleep a little.
+std::atomic<uint32_t> g_real_vendor{0};  // the host GPU's PCI vendor (0x5143 Qualcomm, 0x13b5 ARM)
 // fake_gpu = <vendor hex>:<device hex>:<description> (MAFIA2RE_FAKE_GPU): report another adapter to the game, to
 // reproduce on the desktop what the game does with a phone GPU (its configuration scripts pick settings by vendor
 // and device id).
 M(IDirect3D9, GetAdapterIdentifier) {
     auto* id = reinterpret_cast<D3DADAPTER_IDENTIFIER9*>(Ptr<void>(Arg(c, 3)));
     HRESULT r = Host<IDirect3D9>(Arg(c, 0))->GetAdapterIdentifier(Arg(c, 1), Arg(c, 2), id);
+    if (SUCCEEDED(r)) g_real_vendor.store(id->VendorId, std::memory_order_relaxed);  // before fake_gpu / the tier swap
     static const std::string fake = Setting("fake_gpu", "");
     if (SUCCEEDED(r) && !fake.empty()) {
         unsigned vendor = 0, device = 0;
@@ -2123,9 +2125,12 @@ void RtClassify() {
 // Dropped on Android; the queries then always report "visible" (GetData), so nothing is culled by mistake.
 // The same 32x32 target is also the dummy colour buffer of the shadow map passes (depth 512x512 / 1024x1024 D16):
 // those must be drawn, or the shadow maps stay cleared and light shines through walls.
+// Adreno draws the pass cheaply and needs it: with the answers faked "visible", lamp coronas shone through walls (#98
+// #100). Mali keeps skipping it (seconds a frame there).
+extern std::atomic<uint32_t> g_real_vendor;
 bool SkipOcclusionPass() {
 #ifdef __ANDROID__
-    static const bool on = SettingInt("skip_occlusion_pass", 1) != 0;
+    static const bool on = SettingInt("skip_occlusion_pass", g_real_vendor.load(std::memory_order_relaxed) == 0x5143 ? 0 : 1) != 0;
 #else
     static const bool on = SettingInt("skip_occlusion_pass", 0) != 0;
 #endif
