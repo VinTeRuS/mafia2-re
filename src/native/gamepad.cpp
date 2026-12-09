@@ -180,8 +180,22 @@ void x_XInputGetState(Ctx* c) {
     uint32_t s = Arg(c, 1);
     W32(s, ++g_packet);
     W16(s + 4, buttons);
-    W8(s + 6, uint8_t(SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7));
-    W8(s + 7, uint8_t(SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7));
+    // Triggers: XInput's own threshold (30 of 255) and the median of the last three reads, like the right stick below.
+    // A trigger that read a stray value for a read or two (#82: "LT flips 0/255 by itself") is the suspected cause
+    // of the one-frame view jumps with pads (#105 #106 videos): aiming starts for a frame, the view moves one aim step.
+    {
+        static uint8_t thist[4][2][2] = {};
+        const uint32_t pad = Arg(c, 0) & 3;
+        const SDL_GameControllerAxis axes[2] = {SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT};
+        for (int t = 0; t < 2; ++t) {
+            uint8_t z = uint8_t(SDL_GameControllerGetAxis(p, axes[t]) >> 7);
+            if (z <= 30) z = 0;
+            uint8_t x = thist[pad][t][0], y = thist[pad][t][1];
+            thist[pad][t][0] = y;
+            thist[pad][t][1] = z;
+            W8(s + 6 + t, std::max(std::min(x, y), std::min(std::max(x, y), z)));
+        }
+    }
     W16(s + 8, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTX, false)));
     W16(s + 10, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTY, true)));
     // Right stick: the median of the last three reads per pad. Logs of #34 (Retroid Pocket 5, Razer Kishi V2) showed
