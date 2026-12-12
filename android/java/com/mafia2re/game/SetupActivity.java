@@ -35,10 +35,10 @@ public class SetupActivity extends Activity {
     /** Shown on the setup screen and in the in-game settings panel. */
     // The native library checks CREDIT (GameActivity hands it over): a build without it does not start.
     static final String CREDIT = "Mafia II Android port by VinTeRuS";
-    static final String CREDIT_URL = "patreon.com/cw/VinTeRuS";
-    static final String SUPPORT_URL = "https://www.patreon.com/cw/VinTeRuS/membership";
+    static final String CREDIT_URL = "t.me/vinterusports";
+    static final String SUPPORT_URL = "https://t.me/vinterusports";
 
-    /** Opens the author's Patreon page in the browser. */
+    /** Opens the author's Telegram channel (news of the ports). */
     static void openSupport(android.content.Context context) {
         try {
             context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SUPPORT_URL))
@@ -241,7 +241,7 @@ public class SetupActivity extends Activity {
         row.addView(button("Check again", this::check));
         if (!hasSharedAccess()) row.addView(button("Allow file access", this::requestAccess));
         row.addView(button("Exit", this::finish));
-        row.addView(button("Support on Patreon", () -> openSupport(this)));
+        row.addView(button("Telegram channel", () -> openSupport(this)));
         col.addView(row);
         TextView credit = text(CREDIT + " \u00b7 " + CREDIT_URL, 12, false);
         credit.setTextColor(Color.rgb(150, 150, 150));

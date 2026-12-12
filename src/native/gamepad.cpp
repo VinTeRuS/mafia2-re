@@ -13,6 +13,7 @@
 #include "guest.h"
 
 namespace native {
+std::atomic<int> g_fl_pad[7];  // frame_log (d3d9.cpp): lx ly rx ry lt rt buttons
 
 namespace {
 
@@ -29,11 +30,28 @@ uint8_t g_fake_lt = 0, g_fake_rt = 0;
 int16_t g_fake_axes[4] = {};  // lx ly rx ry, XInput signs (up is positive)
 bool Fake(uint32_t index) { return g_fake_on && index == 0; }
 
-// The touch stick as a pad's left stick (TouchControls, "Шаг лёгким наклоном"): slot 0 while it is held and no real
-// pad is there, so a small tilt walks as with a pad (#64 #53).
+// The touch screen as a whole pad (TouchControls, "Сенсор как геймпад"): slot 0 while the game controls are shown and
+// no real pad is there. Stick, camera, buttons and triggers all arrive as pad state, so the game stays in pad mode and
+// a small tilt walks (#64 #83 #97 #69).
 std::atomic<bool> g_touch_held{false};
-std::atomic<int> g_touch_lx{0}, g_touch_ly{0};
+std::atomic<int> g_touch_axes[4] = {};  // lx ly rx ry, XInput signs
+std::atomic<int> g_touch_lt{0}, g_touch_rt{0}, g_touch_buttons{0};
 bool TouchStick(uint32_t index) { return index == 0 && g_touch_held.load(std::memory_order_relaxed); }
+
+// frame_log (d3d9.cpp): the last XINPUT_STATE handed to the game, read back from guest memory
+void NoteState(uint32_t s) {
+    g_fl_pad[0] = int16_t(R16(s + 8)); g_fl_pad[1] = int16_t(R16(s + 10));
+    g_fl_pad[2] = int16_t(R16(s + 12)); g_fl_pad[3] = int16_t(R16(s + 14));
+    g_fl_pad[4] = R8(s + 6); g_fl_pad[5] = R8(s + 7); g_fl_pad[6] = R16(s + 4);
+}
+// XINPUT_STATE at guest address s
+void WriteState(uint32_t s, uint16_t buttons, uint8_t lt, uint8_t rt, const int16_t axes[4]) {
+    W32(s, ++g_packet);
+    W16(s + 4, buttons);
+    W8(s + 6, lt);
+    W8(s + 7, rt);
+    for (int i = 0; i < 4; ++i) W16(s + 8 + 2 * i, uint16_t(axes[i]));
+}
 
 // A joystick SDL has no mapping for (#57 #68 #73 #77: "Twin USB Gamepad" and other generic USB/Bluetooth pads): a
 // mapping is made from what it has. Pads that send BUTTON_1..12 (SDL buttons 20..31, the Java side lets them through)
@@ -138,22 +156,19 @@ void x_XInputGetState(Ctx* c) {
     // sThumbRX, sThumbRY}
     std::lock_guard<std::mutex> lock(g_mutex);
     if (Fake(Arg(c, 0))) {
-        uint32_t s = Arg(c, 1);
-        W32(s, ++g_packet);
-        W16(s + 4, g_fake_buttons);
-        W8(s + 6, g_fake_lt);
-        W8(s + 7, g_fake_rt);
-        for (int i = 0; i < 4; ++i) W16(s + 8 + 2 * i, uint16_t(g_fake_axes[i]));
+        WriteState(Arg(c, 1), g_fake_buttons, g_fake_lt, g_fake_rt, g_fake_axes);
+        NoteState(Arg(c, 1));
         Return(c, 0, 2);
         return;
     }
     SDL_GameController* p = Pad(Arg(c, 0));
     if (!p && TouchStick(Arg(c, 0))) {
-        uint32_t s = Arg(c, 1);
-        W32(s, ++g_packet);
-        for (uint32_t i = 4; i < 16; i += 2) W16(s + i, 0);
-        W16(s + 8, uint16_t(int16_t(g_touch_lx.load(std::memory_order_relaxed))));
-        W16(s + 10, uint16_t(int16_t(g_touch_ly.load(std::memory_order_relaxed))));
+        int16_t axes[4];
+        for (int i = 0; i < 4; ++i) axes[i] = int16_t(g_touch_axes[i].load(std::memory_order_relaxed));
+        WriteState(Arg(c, 1), uint16_t(g_touch_buttons.load(std::memory_order_relaxed)),
+                   uint8_t(g_touch_lt.load(std::memory_order_relaxed)), uint8_t(g_touch_rt.load(std::memory_order_relaxed)),
+                   axes);
+        NoteState(Arg(c, 1));
         Return(c, 0, 2);
         return;
     }
@@ -180,8 +195,22 @@ void x_XInputGetState(Ctx* c) {
     uint32_t s = Arg(c, 1);
     W32(s, ++g_packet);
     W16(s + 4, buttons);
-    W8(s + 6, uint8_t(SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7));
-    W8(s + 7, uint8_t(SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7));
+    // Triggers: XInput's own threshold (30 of 255) and the median of the last three reads, like the right stick below.
+    // A trigger that read a stray value for a read or two (#82: "LT flips 0/255 by itself") is the suspected cause
+    // of the one-frame view jumps with pads (#105 #106 videos): aiming starts for a frame, the view moves one aim step.
+    {
+        static uint8_t thist[4][2][2] = {};
+        const uint32_t pad = Arg(c, 0) & 3;
+        const SDL_GameControllerAxis axes[2] = {SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT};
+        for (int t = 0; t < 2; ++t) {
+            uint8_t z = uint8_t(SDL_GameControllerGetAxis(p, axes[t]) >> 7);
+            if (z <= 30) z = 0;
+            uint8_t x = thist[pad][t][0], y = thist[pad][t][1];
+            thist[pad][t][0] = y;
+            thist[pad][t][1] = z;
+            W8(s + 6 + t, std::max(std::min(x, y), std::min(std::max(x, y), z)));
+        }
+    }
     W16(s + 8, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTX, false)));
     W16(s + 10, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTY, true)));
     // Right stick: the median of the last three reads per pad. Logs of #34 (Retroid Pocket 5, Razer Kishi V2) showed
@@ -241,7 +270,8 @@ void x_XInputGetState(Ctx* c) {
             since = now;
         }
     }
-    Return(c, 0, 2);
+    NoteState(Arg(c, 1));
+        Return(c, 0, 2);
 }
 
 void x_XInputSetState(Ctx* c) {
@@ -306,15 +336,28 @@ void FakePad(const std::string& field, int v) {
     Log("autoplay: pad %s %d", field.c_str(), v);
 }
 
+
+// The touch pad: sticks -1..1 (up is positive), triggers 0..1, buttons XINPUT bits. Called by the Java side (below) and
+// by autoplay's `touchpad`, so the PC test drives the very code the phone does.
+void TouchPad(bool on, float lx, float ly, float rx, float ry, float lt, float rt, int buttons) {
+    auto axis = [](float v) { return int(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f); };
+    auto trig = [](float v) { return int(std::max(0.0f, std::min(1.0f, v)) * 255.0f); };
+    g_touch_axes[0].store(axis(lx), std::memory_order_relaxed);
+    g_touch_axes[1].store(axis(ly), std::memory_order_relaxed);
+    g_touch_axes[2].store(axis(rx), std::memory_order_relaxed);
+    g_touch_axes[3].store(axis(ry), std::memory_order_relaxed);
+    g_touch_lt.store(trig(lt), std::memory_order_relaxed);
+    g_touch_rt.store(trig(rt), std::memory_order_relaxed);
+    g_touch_buttons.store(buttons, std::memory_order_relaxed);
+    g_touch_held.store(on, std::memory_order_relaxed);
+}
+
 }  // namespace native
 
 #ifdef __ANDROID__
 #include <jni.h>
-extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetStick(JNIEnv*, jclass, jboolean held,
-                                                                                    jfloat x, jfloat y) {
-    auto axis = [](float v) { return int(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f); };
-    native::g_touch_lx.store(axis(x), std::memory_order_relaxed);
-    native::g_touch_ly.store(axis(y), std::memory_order_relaxed);  // up is positive, as in XInput
-    native::g_touch_held.store(held != 0, std::memory_order_relaxed);
+extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetPad(
+    JNIEnv*, jclass, jboolean on, jfloat lx, jfloat ly, jfloat rx, jfloat ry, jfloat lt, jfloat rt, jint buttons) {
+    native::TouchPad(on != 0, lx, ly, rx, ry, lt, rt, buttons);
 }
 #endif

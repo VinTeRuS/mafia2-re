@@ -209,6 +209,7 @@ bool DikDown(uint8_t dik) {
     return false;
 }
 
+std::atomic<int> g_fl_mouse[2];  // camera motion handed to the game since the last frame_log line
 void TakeMouseMotion(int32_t* dx, int32_t* dy, int32_t* dz) {
     int step = MouseStep();
     if (step > 0) {
@@ -223,6 +224,8 @@ void TakeMouseMotion(int32_t* dx, int32_t* dy, int32_t* dz) {
         *dy = g_mouse_dy.exchange(0);
     }
     *dz = g_mouse_dz.exchange(0);
+    g_fl_mouse[0] += *dx;  // frame_log (d3d9.cpp)
+    g_fl_mouse[1] += *dy;
     if (g_mouse_dx.load() == 0 && g_mouse_dy.load() == 0) FlushButtons();
     // input_log = 1: what the game got each second (camera jumping by itself while aiming, #34 #52: is it input?)
     static const bool log = SettingInt("input_log", 0) != 0;

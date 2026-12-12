@@ -9,7 +9,7 @@ PhysX 2.8.3 and APEX, recompiled the same way.
 > **The project is at a very early stage.** This is a first test build, not a finished port: expect crashes, graphics
 > glitches, slowdowns and lost progress. Frequent commits and quick fixes, things will break and get rewritten.
 
-If you like the port, you can support me on Patreon: **[patreon.com/VinTeRuS](https://www.patreon.com/cw/VinTeRuS/membership)**.
+News of the port (and my other ports) on Telegram: **[t.me/vinterusports](https://t.me/vinterusports)**.
 
 ## Status
 
@@ -20,7 +20,7 @@ If you like the port, you can support me on Patreon: **[patreon.com/VinTeRuS](ht
   USB/Bluetooth mouse can turn the camera freely ("Mouse capture").
 - Settings (gear button, four tabs): resolution, texture quality, FPS limit, game graphics preset, battery saver,
   button size and opacity, button labels, vibration, camera speed, invert Y, aim hold/toggle, gyro aim, car steering
-  with a stick or two buttons, walking on a small stick tilt, screen 16:9 or stretched, cloth physics, mouse capture, GPU driver, renderer (standard or for old GPUs),
+  with a stick or two buttons, touch as a gamepad (all touch controls go to the game as one gamepad: a small stick tilt walks, the camera drag is the right stick), invert gyro, screen 16:9 or stretched, cloth physics, mouse capture, GPU driver, renderer (standard or for old GPUs),
   interface language, game language (English by default
   when the English text and speech, an English install's `pc/sds_en`, are there; Russian otherwise), voice (English speech with Russian text: the
   fan pack's `sds_ru` copied as `pc/sds_ru_en`). The DLC episodes keep the language of their own files.

@@ -41,11 +41,17 @@ uint32_t Eval(Ctx* c, uint32_t L, const std::string& src, std::string& out) {
 
 // Player state for the touch controls: "<bits>|<what GetOwner returned>". Bit 1: a player exists, bit 2: the player
 // sits in a vehicle (GetOwner returns something other than the player).
-const char kStateChunk[] = R"(local p = game and game.game and game.game:GetActivePlayer()
-if not p then return "0|" end
-local ok, o = pcall(p.GetOwner, p)
-if ok and o ~= nil and o ~= p then return "3|" .. tostring(o) end
-return "1|" .. tostring(ok) .. ":" .. tostring(o))";
+const char kStateInstall[] = R"(function __m2re_state()
+  local p = game and game.game and game.game:GetActivePlayer()
+  if not p then return "0" end
+  local ok, o = pcall(p.GetOwner, p)
+  if ok and o ~= nil and o ~= p then return "3" end
+  return "1"
+end
+return "ok")";
+// Every 15 frames only this is compiled: the state function above is installed once per Lua state, and returns a
+// one-character code (no tostring garbage for the game's collector).
+const char kStateChunk[] = "return __m2re_state()";
 
 // Logged once per run when the player first exists: which methods the wrappers have, to check the state chunk.
 const char kProbeChunk[] = R"(local p = game.game:GetActivePlayer()
@@ -74,7 +80,13 @@ bool g_probed = false;
 // Runs the state chunk on L; publishes the result only when `publish` (L is the state that has the player).
 int UpdateState(Ctx* c, uint32_t L, bool publish = true) {
     std::string out;
+    static uint32_t s_installed = 0;
+    if (s_installed != L) {
+        if (Eval(c, L, kStateInstall, out) != 0) return 0;
+        s_installed = L;
+    }
     uint32_t status = Eval(c, L, kStateChunk, out);
+    if (status != 0) s_installed = 0;  // globals reset with the state: install again next time
     int bits = 0;
     if (status == 0) bits = 8 | ((out.size() && out[0] == '1') ? 1 : 0) | ((out.size() && out[0] == '3') ? 3 : 0);
     if (!publish) return bits;
@@ -186,9 +198,17 @@ extern "C" void Hook_GameTick(Ctx* c) {
             Log("lua: main state %08x (candidate %d)", L, slot);
         }
     }
+    // After a state disappears the game is rebuilding its scripts (death or reload; with the Free Ride mod a call into
+    // a candidate right then crashed inside the game's Lua, #112): leave Lua alone for ~10 s.
+    static uint64_t s_quiet_until = 0;
     if (s_good && MainThread(s_good) != s_good) {
         Log("lua: state %08x gone", s_good);
         s_good = 0;
+        s_quiet_until = frame + 300;
+    }
+    if (frame < s_quiet_until) {
+        g_state.store(0, std::memory_order_relaxed);
+        return;
     }
     // A state the game stopped running (a mission change) can still look alive: waiting for it kept the last player
     // state forever, the controls stayed in the car layout on foot (#60). Not run for ~4 s: find the new one.

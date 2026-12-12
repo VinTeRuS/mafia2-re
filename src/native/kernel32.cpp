@@ -864,7 +864,9 @@ static void AvoidLittleCores(int tid) {
                 ++count;
             }
         }
-        return count ? &set : nullptr;
+        // With fewer than 4 fast cores they are the main and render threads' (PinToBigCores): the raised threads
+        // there only queue behind them (#112), so the scheduler places them.
+        return count >= 4 ? &set : nullptr;
     }();
     if (fast) sched_setaffinity(pid_t(tid), sizeof(*fast), fast);
 #else

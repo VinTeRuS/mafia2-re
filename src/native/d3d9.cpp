@@ -1274,6 +1274,7 @@ struct QueryState {
     uint32_t misses_this_frame = 0;
 };
 std::mutex g_query_mutex;
+std::atomic<uint32_t> g_fl_occ{0};  // frame_log: queries answered "not ready" this frame
 std::unordered_map<IDirect3DQuery9*, QueryState> g_queries;
 void QueryIssued(IDirect3DQuery9* q, uint32_t flags) {
     if (!(flags & D3DISSUE_BEGIN) || q->GetType() != D3DQUERYTYPE_OCCLUSION) return;
@@ -1333,6 +1334,7 @@ M(IDirect3DQuery9, GetData) {
         }
     }
     HRESULT r = q->GetData(Ptr<void>(Arg(c, 1)), Arg(c, 2), wait_free ? 0 : flags);
+    if (r == S_FALSE) g_fl_occ.fetch_add(1, std::memory_order_relaxed);
     if (r == S_FALSE && occ_honest) { g_occ_pending.fetch_add(1, std::memory_order_relaxed); g_occ_pending_total.fetch_add(1, std::memory_order_relaxed); }
     // Some engine code (f_017ab360, in cutscenes and while streaming) spins on an occlusion query until it is ready,
     // and on Mali that took 2-5 s a frame (render thread asleep in this loop, GPU idle). A query asked kSpinMisses times in one
@@ -1477,6 +1479,23 @@ M(IDirect3DDevice9, Present) {
             next = std::max(now, next) + std::chrono::microseconds(1000000 / limit);
         }
         last_end = std::chrono::steady_clock::now();
+    }
+    // frame_log = 1 (diagnostics, off by default): one line a frame with the wall clock (to line up with a screen
+    // recording), the frame time, the camera motion and pad state the game got, and queries left "not ready".
+    {
+        static const bool on = SettingInt("frame_log", 0) != 0;
+        if (on) {
+            extern std::atomic<int> g_fl_mouse[2], g_fl_pad[7];
+            static auto prev = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            const long long wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            Log("fl %lld %.1f m %d %d p %d %d %d %d %d %d %x q %u", wall,
+                std::chrono::duration<double, std::milli>(now - prev).count(), g_fl_mouse[0].exchange(0),
+                g_fl_mouse[1].exchange(0), g_fl_pad[0].load(), g_fl_pad[1].load(), g_fl_pad[2].load(), g_fl_pad[3].load(),
+                g_fl_pad[4].load(), g_fl_pad[5].load(), g_fl_pad[6].load(), g_fl_occ.exchange(0));
+            prev = now;
+        }
     }
     // FPS over the last second, for the on-screen counter (TouchControls.nativeFps).
     {

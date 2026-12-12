@@ -263,6 +263,11 @@ static bool PinTid(int tid, const char* what) {
     native::Log("thread %d%s%s pinned to %d of %d cores%s", tid, what ? " " : "", what ? what : "", big, n, r == 0 ? "" : " (failed)");
     return r == 0;
 }
+static int FastCoreCount() {
+    cpu_set_t set;
+    int big = 0, n = 0;
+    return BigCoreSet(&set, &big, &n) ? big : 0;
+}
 static bool BigCoresAllowed() {
     // battery_saver: the scheduler picks the cores (the biggest ones draw several times the power per clock)
     return native::SettingInt("big_cores", 1) && !native::SettingInt("battery_saver", 0);
@@ -282,7 +287,10 @@ namespace native { void PerfHintAddThread(int tid); }  // perf_hint.cpp
 // the fast cores and into the performance hint session. Setting dxvk_big_cores (Android default 1).
 void PinDxvkThreads() {
 #ifdef __ANDROID__
-    static const bool on = BigCoresAllowed() && native::SettingInt("dxvk_big_cores", 1);
+    // Only with 4+ fast cores: on 2 fast + 6 small (Snapdragon 695/732G, Dimensity 700, Helio G99) the main and render
+    // threads already fill both, and DXVK's threads squeezed in with them left all threads at ~2 cores in total while
+    // six cores idled (#112: hitches of 75 ms, render thread 38% busy).
+    static const bool on = BigCoresAllowed() && native::SettingInt("dxvk_big_cores", 1) && FastCoreCount() >= 4;
     static int found = 0, scans = 0;
     static std::vector<int> done;
     if (!on || found >= 4 || scans > 60) return;
@@ -350,7 +358,7 @@ int main(int argc, char** argv) {
     if (const char* credit = getenv("MAFIA2RE_CREDIT"); !credit || strcmp(credit, kCredit) != 0) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kCredit,
                                  "This build of the Mafia II Android port was modified: the author's credit is missing.\n"
-                                 "The port is made by VinTeRuS - patreon.com/cw/VinTeRuS",
+                                 "The port is made by VinTeRuS - t.me/vinterusports",
                                  nullptr);
         return 1;
     }

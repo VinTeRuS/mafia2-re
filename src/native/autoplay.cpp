@@ -8,6 +8,7 @@
 //   mouse <dx> <dy> [sec]           move the camera, spread over sec
 //   click|mdown|mup left|right      mouse button
 //   shot <name>                     screenshot (shot_now -> autoplay_<name>.ppm)
+//   touchpad <on> <lx ly rx ry> <lt rt> <buttons>   the touch pad (percent), as TouchControls sets it
 //   lua <chunk>                     run Lua in the game (lua_cmd.lua, result in the log)
 //   log <text>                      a line in the log
 // "autoplay: done" in the log ends it; "autoplay: timeout ..." marks a wait that gave up and went on.
@@ -31,6 +32,7 @@ void InjectMouseMove(int dx, int dy);
 void InjectMouseButton(int button, bool down);
 int GameStateBits();
 void FakePad(const std::string& field, int v);  // gamepad.cpp
+void TouchPad(bool on, float lx, float ly, float rx, float ry, float lt, float rt, int buttons);  // gamepad.cpp
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -238,6 +240,12 @@ void Start(const std::string& line) {
         int v = 0;
         in >> arg >> v;
         FakePad(arg, v);
+    } else if (op == "touchpad") {  // touchpad <on 0|1> <lx ly rx ry -100..100> <lt rt 0..100> <buttons>: the touch pad
+        float v[7] = {};
+        int on = 0, b = 0;
+        in >> on >> v[0] >> v[1] >> v[2] >> v[3] >> v[4] >> v[5] >> b;
+        TouchPad(on != 0, v[0] / 100, v[1] / 100, v[2] / 100, v[3] / 100, v[4] / 100, v[5] / 100, b);
+        Log("autoplay: touchpad on=%d %.0f %.0f %.0f %.0f lt %.0f rt %.0f buttons %#x", on, v[0], v[1], v[2], v[3], v[4], v[5], b);
     } else if (op == "log") {
         Log("autoplay: %s", line.size() > 4 ? line.c_str() + 4 : "");
     } else {

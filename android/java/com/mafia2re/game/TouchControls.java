@@ -57,7 +57,8 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     static native int nativeMemoryMiB();
     static native void nativeSetFpsLimit(int fps);
     static native void nativeSetCameraMode(boolean camera);  // input.cpp: camera drags reach the game whole
-    static native void nativeSetStick(boolean held, float x, float y);  // gamepad.cpp: the stick as a pad's left stick
+    static native void nativeSetPad(boolean on, float lx, float ly, float rx, float ry, float lt, float rt,
+            int buttons);  // gamepad.cpp: the touch screen as XInput pad 0
     // m2_script.cpp: 1 a player exists, 2 in a vehicle, 4 a movie plays, 8 the player state is known
     static native int nativeGameState();
 
@@ -218,7 +219,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         new Setting("GPU-драйвер", "gpu_driver", new String[] {"Встроенный", "Свой"}, new int[] {0, 1}, false),
         new Setting("Руль в машине", "ui_steer_buttons", new String[] {"Стик", "Кнопки"}, new int[] {0, 1}, false),
         // on foot the stick is an analog stick (a small tilt walks, #64 #53) instead of the W/A/S/D keys
-        new Setting("Шаг лёгким наклоном", "ui_analog_walk", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
+        new Setting("Сенсор как геймпад", "ui_analog_walk", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
         // some phones report the gyroscope in the opposite frame: both axes turned the camera the wrong way (#96)
         new Setting("Инверсия гироскопа", "ui_gyro_invert", new String[] {"Выкл", "Вкл"}, new int[] {0, 1}, false),
     };
@@ -244,7 +245,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     // Android's own cursor hidden. Pointer capture ends when the window loses focus, so it is asked again on focus.
     private boolean mouseCapture;
     private boolean steerButtons;
-    private boolean analogWalk, analogSent;  // "Шаг лёгким наклоном"; whether the native side holds a stick now  // "Руль в машине: Кнопки": no stick in a car, the two steering buttons instead
+    private boolean analogWalk;  // "Сенсор как геймпад": in game mode all touch input goes out as XInput pad 0
 
     private static boolean isSteer(Button b) { return b.label.startsWith("РУЛЬ"); }
 
@@ -321,7 +322,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             "* после перезапуска", "* applies after restart", "СБРОС", "RESET", "ГОТОВО", "DONE", "СТИК", "STICK",
             "Перетаскивайте кнопки и стик, нажмите на кнопку, чтобы изменить её размер",
             "Drag the buttons and the stick, tap one to resize it",
-            "Поддержать на Patreon", "Support on Patreon", "Отправить логи", "Send logs", "Шаг лёгким наклоном", "Walk on a small tilt", "Инверсия гироскопа", "Invert gyro", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
+            "Telegram-канал", "Telegram channel", "Отправить логи", "Send logs", "Сенсор как геймпад", "Touch as a gamepad", "Инверсия гироскопа", "Invert gyro", "Из меню игры", "From the game's menu", "Руль в машине", "Car steering", "Стик", "Stick", "Кнопки", "Buttons",
             "РУЛЬ ВЛЕВО", "STEER LEFT", "РУЛЬ ВПРАВО", "STEER RIGHT", "Графика", "Graphics", "Управление", "Controls", "Интерфейс", "Interface", "Система", "System",
             "GPU-драйвер", "GPU driver", "Встроенный", "Built-in", "Свой", "Custom",
             "Свой драйвер: файл .so или .zip (PanVK для Mali, Turnip для Adreno)", "Custom driver: a .so or .zip file (PanVK for Mali, Turnip for Adreno)",
@@ -347,7 +348,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     private boolean editing = false;
     private final RectF doneRect = new RectF(), resetRect = new RectF();
     private final RectF smallerRect = new RectF(), biggerRect = new RectF();
-    private final RectF supportRect = new RectF();  // the "Support on Patreon" link in the settings panel
+    private final RectF supportRect = new RectF();  // the "Telegram channel" link in the settings panel
     private final RectF logsRect = new RectF();  // "Send logs" next to it: zips the logs and opens the share sheet
     private Button selected;          // the button (or stick) the size buttons act on
     private boolean selectedStick;
@@ -459,6 +460,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             if ((!gameMode || steerHere()) && stickPointer >= 0) releaseStick();
             if (inCar && stickRun) setRun(false, runButtonHeld);  // the rim's Shift held when getting in would look back
         }
+        pushPad();  // the pad appears and goes with the game mode
         return context() != before || was != movieHidden();
     }
 
@@ -515,6 +517,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         analogWalk = settings[ANALOG_WALK].value() == 1;
         updateMouseCapture(hasWindowFocus());
         updateGyro();
+        pushPad();
         layoutButtons(getWidth(), getHeight());
     }
 
@@ -642,7 +645,144 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     }
 
     // ---- input to SDL ----
+    // ---- touch as a gamepad ("Сенсор как геймпад"): in game mode all touch input is pad 0's state, no keys and no mouse,
+    // so Mafia II stays in gamepad mode (it follows whatever input came last, #64 #83 #97). Menus keep keyboard/mouse.
+    // Mafia II's default pad layout, from the control table in edit/tables/gameparams.bin (GAMEPAD entries); the ones
+    // marked ok were also tried on PC with autoplay `touchpad` (the game showed the pad's glyphs and reacted):
+    //   on foot: left stick walk (ok; below ~30% it does not walk, full tilt runs), right stick camera (ok), LT aim (ok),
+    //     RT fire (ok, ammo drops), X reload (ok), A action / leave cover (ok), LB climb over + sprint (ok, window prompt),
+    //     L3 crouch, R3 camera side, B / X / Y / A in fights hit / block, Y enter car, d-pad weapon groups, Back map,
+    //     Start pause
+    //   in a car: Y leave, A horn, B handbrake, X driving style, LB look back, R3 camera, d-pad left/right radio,
+    //     RB shoot from the car; steering on the left stick, gas RT, brake LT (not tried: no car in the PC mission)
+    private boolean padMode() { return analogWalk && gameMode; }
+
+    private int padButtons;
+    private float padLT, padRT, padLX, padLY, padRX, padRY;  // the stick, steering and pedals, camera, triggers
+    private boolean padSent;
+    private boolean steerL, steerR, gasKey, brakeKey;
+
+    private static final int DPAD_UP = 0x1, DPAD_DOWN = 0x2, DPAD_LEFT = 0x4, DPAD_RIGHT = 0x8, START = 0x10, BACK = 0x20,
+            L3 = 0x40, R3 = 0x80, LB = 0x100, RB = 0x200, PAD_A = 0x1000, PAD_B = 0x2000, PAD_X = 0x4000, PAD_Y = 0x8000;
+
+    private void padBit(int bit, boolean down) {
+        if (down) padButtons |= bit;
+        else padButtons &= ~bit;
+    }
+
+    /** A touch key as the pad control that does the same in the game; unknown keys do nothing. */
+    private void padKey(int keycode, boolean down) {
+        switch (keycode) {
+            case KeyEvent.KEYCODE_ESCAPE: padBit(START, down); break;
+            case KeyEvent.KEYCODE_M: padBit(BACK, down); break;
+            case KeyEvent.KEYCODE_E: padBit(PAD_A, down); break;  // action; the horn in a car
+            case KeyEvent.KEYCODE_R: padBit(PAD_X, down); break;
+            case KeyEvent.KEYCODE_F: padBit(PAD_Y, down); break;  // enter / leave a car
+            case KeyEvent.KEYCODE_Q: padBit(PAD_B, down); break;
+            case KeyEvent.KEYCODE_C: padBit(L3, down); break;
+            case KeyEvent.KEYCODE_CTRL_LEFT: padBit(PAD_A, down); break;
+            case KeyEvent.KEYCODE_SPACE: padBit(inCar ? PAD_B : LB, down); break;  // handbrake / climb
+            case KeyEvent.KEYCODE_SHIFT_LEFT: padBit(LB, down); break;  // sprint; look back in a car
+            case KeyEvent.KEYCODE_L: padBit(PAD_X, down); break;
+            case KeyEvent.KEYCODE_PERIOD: padBit(DPAD_RIGHT, down); break;
+            case KeyEvent.KEYCODE_NUMPAD_8: padBit(DPAD_UP, down); break;
+            case KeyEvent.KEYCODE_NUMPAD_2: padBit(DPAD_DOWN, down); break;
+            case KeyEvent.KEYCODE_NUMPAD_4: padBit(DPAD_LEFT, down); break;
+            case KeyEvent.KEYCODE_NUMPAD_6: padBit(DPAD_RIGHT, down); break;
+            case KeyEvent.KEYCODE_A: steerL = down; break;
+            case KeyEvent.KEYCODE_D: steerR = down; break;
+            case KeyEvent.KEYCODE_W: gasKey = down; break;
+            case KeyEvent.KEYCODE_S: brakeKey = down; break;
+            default: break;
+        }
+        pushPad();
+    }
+
+    private void padMouse(int bit, boolean down) {
+        if (bit == MOUSE_LEFT) {
+            if (inCar) padBit(RB, down);  // shooting from a car
+            else padRT = down ? 1 : 0;
+        }
+        else if (bit == MOUSE_RIGHT) padLT = down ? 1 : 0;
+        else if (bit == MOUSE_MIDDLE) padBit(R3, down);
+        pushPad();
+    }
+
+    // The camera: drag distance (in mouse pixels) is summed here and turned into the right stick once a frame, from the
+    // speed over that frame, smoothed so it eases in and out and a finger that stops brings the stick back to 0.
+    private float padDragX, padDragY;
+    private long padTickAt;
+    private boolean padTicking;
+    private static final float PAD_FULL_SPEED = 1800f;  // mouse pixels a second that are a full stick
+    private final Runnable padTick = new Runnable() {
+        @Override
+        public void run() {
+            padTicking = false;
+            if (!padMode()) return;
+            long now = android.os.SystemClock.uptimeMillis();
+            float dt = Math.max(0.004f, Math.min(0.1f, (now - padTickAt) * 1e-3f));
+            padTickAt = now;
+            float a = 1 - (float) Math.exp(-dt / 0.06f);
+            padRX += (stickOf(padDragX / dt) - padRX) * a;
+            padRY += (stickOf(-padDragY / dt) - padRY) * a;
+            padDragX = padDragY = 0;
+            if (Math.abs(padRX) < 0.01f) padRX = 0;
+            if (Math.abs(padRY) < 0.01f) padRY = 0;
+            pushPad();
+            if (padRX != 0 || padRY != 0) schedulePadTick();
+        }
+    };
+
+    // Drag speed to deflection; the game ignores the first ~25% of a stick, so a slow drag starts above that.
+    private static float stickOf(float speed) {
+        float t = Math.min(1, Math.abs(speed) / PAD_FULL_SPEED);
+        return t < 0.01f ? 0 : Math.copySign(0.25f + 0.75f * t, speed);
+    }
+
+    private void schedulePadTick() {
+        if (padTicking) return;
+        padTicking = true;
+        postOnAnimation(padTick);
+    }
+
+    private void padCamera(float dx, float dy) {
+        if (padRX == 0 && padRY == 0 && padDragX == 0 && padDragY == 0) padTickAt = android.os.SystemClock.uptimeMillis();
+        padDragX += dx;
+        padDragY += dy;
+        schedulePadTick();
+    }
+
+    /** Sends the pad state (or its disappearance) to the game when it changed. */
+    private void pushPad() {
+        boolean on = padMode();
+        float lx = padLX, ly = padLY;
+        if (steerL || steerR) lx = (steerR ? 1 : 0) - (steerL ? 1 : 0);
+        float rt = padRT, lt = padLT;
+        if (inCar) {  // the pedals: W is the gas, S the brake (also as the stick's up and down)
+            if (gasKey) { rt = 1; ly = 1; }
+            if (brakeKey) { lt = 1; ly = -1; }
+        }
+        if (!on) {
+            if (!padSent) return;
+            padButtons = 0;
+            padLT = padRT = padLX = padLY = padRX = padRY = 0;
+            padDragX = padDragY = 0;
+            steerL = steerR = gasKey = brakeKey = false;
+            lx = ly = rt = lt = 0;
+        }
+        try {
+            nativeSetPad(on, lx, ly, padRX, padRY, lt, rt, padButtons);
+            padSent = on;
+        } catch (UnsatisfiedLinkError e) {
+            padSent = false;
+        }
+    }
+
     private void key(int keycode, boolean down) {
+        if (padMode()) {
+            padKey(keycode, down);
+            return;
+        }
         if (down) SDLActivity.onNativeKeyDown(keycode);
         else SDLActivity.onNativeKeyUp(keycode);
     }
@@ -651,6 +791,10 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         if (down) mouseState |= bit;
         else mouseState &= ~bit;
         int action = down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP;
+        if (padMode()) {
+            padMouse(bit, down);
+            return;
+        }
         if (gameMode) {
             // SDL sends a motion with every button: in game mode a zero relative one, as an absolute position would
             // jerk the camera (the cursor is wherever the relative camera drags left it)
@@ -686,6 +830,10 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     }
 
     private void mouseMoveBy(float dx, float dy) {
+        if (padMode()) {
+            padCamera(dx, dy);
+            return;
+        }
         dx += moveRestX;
         dy += moveRestY;
         int ix = (int) dx, iy = (int) dy;
@@ -774,14 +922,12 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         float dead = stickR * 0.3f;
         // On foot with analog walking: the tilt goes to the game as a pad's left stick (the game walks on a small tilt
         // and runs on a full one, like with a real pad), no keys.
-        boolean analog = analogWalk && gameMode && !inCar && stickPointer >= 0;
-        if (analog || analogSent) {
-            try {
-                nativeSetStick(analog, analog ? dx / stickR : 0, analog ? -dy / stickR : 0);
-                analogSent = analog;
-            } catch (UnsatisfiedLinkError e) {
-                analog = false;
-            }
+        boolean analog = padMode();
+        if (analog) {
+            boolean held = stickPointer >= 0;
+            padLX = held ? dx / stickR : 0;
+            padLY = held ? -dy / stickR : 0;
+            pushPad();
         }
         boolean[] want = analog ? new boolean[4] : new boolean[] {dy < -dead, dx < -dead, dy > dead, dx > dead};
         for (int i = 0; i < 4; i++) {
@@ -791,7 +937,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             }
         }
         // Pushed to the rim (with hysteresis): sprint, as with Shift held. Not in a car: Shift looks back there (#41).
-        boolean run = autoRun && !inCar && stickPointer >= 0 && len > stickR * (stickRun ? 0.85f : 0.95f);
+        boolean run = autoRun && !inCar && !analog && stickPointer >= 0 && len > stickR * (stickRun ? 0.85f : 0.95f);
         if (run != stickRun) setRun(run, runButtonHeld);
     }
 
@@ -1032,6 +1178,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             default:
                 break;
         }
+        pushPad();
         invalidate();
         return true;
     }
@@ -1510,7 +1657,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         c.drawText(SetupActivity.CREDIT, panel.left + pad, panel.top + 34 * density, text);
         text.setTextAlign(Paint.Align.RIGHT);
         text.setColor(0xffffc04d);
-        String support = tr("Поддержать на Patreon");
+        String support = tr("Telegram-канал");
         c.drawText(support, panel.right - pad, panel.top + 34 * density, text);
         float sw = text.measureText(support);
         supportRect.set(panel.right - pad - sw - 8 * density, panel.top + 14 * density, panel.right - pad + 8 * density,
