@@ -184,6 +184,23 @@ int GuestRegionInfo(uint32_t addr, uint32_t* start, uint32_t* end) {
     return 2;
 }
 
+// True when every byte of [addr, addr + len) lies in allocated (mapped read/write) arena blocks or the exe image:
+// reading it cannot fault. Never touches the memory itself.
+bool GuestRangeCommitted(uint32_t addr, uint32_t len) {
+    if (!len) return true;
+    uint64_t a = addr, end = a + len;
+    if (a >= kEngineBase && end <= uint64_t(kEngineBase) + kEngineReserve) return true;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    while (a < end) {
+        auto u = g_used.upper_bound(uint32_t(a));
+        if (a >= kArenaHi || u == g_used.begin()) return false;
+        --u;
+        if (a >= uint64_t(u->first) + u->second) return false;
+        a = uint64_t(u->first) + u->second;
+    }
+    return true;
+}
+
 // Address space the guest holds (reserved or committed) and the highest address in use, for the perf line.
 std::string ArenaUsage() {
     std::lock_guard<std::mutex> lock(g_mutex);

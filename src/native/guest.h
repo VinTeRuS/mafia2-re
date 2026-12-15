@@ -26,6 +26,7 @@ void InitGuestMemory();
 // Page-granular allocation (VirtualAlloc). `at` != 0 requests a fixed address. Returns 0 on failure.
 uint32_t PageAlloc(uint32_t size, uint32_t at = 0);
 void PageFree(uint32_t addr);
+bool GuestRangeCommitted(uint32_t addr, uint32_t len);  // readable without faulting
 int GuestRegionInfo(uint32_t addr, uint32_t* start, uint32_t* end);  // 1 allocated, 0 free, 2 other
 // Byte-granular heap (malloc, HeapAlloc, operator new of the host-side shims).
 uint32_t HeapAlloc(uint32_t size);

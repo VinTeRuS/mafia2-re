@@ -34,6 +34,9 @@ bool Fake(uint32_t index) { return g_fake_on && index == 0; }
 // no real pad is there. Stick, camera, buttons and triggers all arrive as pad state, so the game stays in pad mode and
 // a small tilt walks (#64 #83 #97 #69).
 std::atomic<bool> g_touch_held{false};
+// The game's camera turns slowly from a pad even at full stick (#64: several swipes to turn around): with touch as a
+// gamepad the game's own SetSensitivityMultiplier (m2_script.cpp) gets 3x the panel's camera speed.
+std::atomic<float> g_touch_cam_mult{3.0f};
 std::atomic<int> g_touch_axes[4] = {};  // lx ly rx ry, XInput signs
 std::atomic<int> g_touch_lt{0}, g_touch_rt{0}, g_touch_buttons{0};
 bool TouchStick(uint32_t index) { return index == 0 && g_touch_held.load(std::memory_order_relaxed); }
@@ -320,6 +323,9 @@ const ImportDef kXInput[] = {
 ImportRegistrar g_xinput(kXInput);
 
 }  // namespace
+float TouchCamMultiplier() {  // m2_script.cpp: the camera multiplier while touch is the gamepad, else 1
+    return g_touch_held.load(std::memory_order_relaxed) ? g_touch_cam_mult.load(std::memory_order_relaxed) : 1.0f;
+}
 
 // autoplay: `pad <field> <value>`; field = on, lt, rt, lx, ly, rx, ry, buttons (XINPUT bits).
 void FakePad(const std::string& field, int v) {
@@ -356,6 +362,9 @@ void TouchPad(bool on, float lx, float ly, float rx, float ry, float lt, float r
 
 #ifdef __ANDROID__
 #include <jni.h>
+extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetCamSpeed(JNIEnv*, jclass, jfloat gain) {
+    native::g_touch_cam_mult.store(3.0f * gain, std::memory_order_relaxed);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_mafia2re_game_TouchControls_nativeSetPad(
     JNIEnv*, jclass, jboolean on, jfloat lx, jfloat ly, jfloat rx, jfloat ry, jfloat lt, jfloat rt, jint buttons) {
     native::TouchPad(on != 0, lx, ly, rx, ry, lt, rt, buttons);

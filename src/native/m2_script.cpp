@@ -16,6 +16,7 @@
 
 namespace native {
 extern std::atomic<uint64_t> g_frames;
+float TouchCamMultiplier();  // gamepad.cpp
 namespace {
 // Lua 5.1 in mafia2.exe (found through the base library's luaL_Reg table; see docs/multiplayer.md)
 constexpr uint32_t kGetTop = 0x5d2800, kSetTop = 0x5d2820, kToLString = 0x5d3060, kLoadBuffer = 0x5d5bd0, kPCall = 0x5d3f80;
@@ -25,7 +26,17 @@ thread_local bool t_inside = false;
 uint64_t g_next_check = 0;
 uint32_t g_L = 0;
 
+bool LuaStateUsable(uint32_t L);
+
 uint32_t Eval(Ctx* c, uint32_t L, const std::string& src, std::string& out) {
+    // The single door into the game's Lua: a state whose memory was freed would fault in lua_settop (#76).
+    if (!LuaStateUsable(L)) {
+        static int logged = 0;
+        if (logged++ < 5) Log("lua: state %08x is not usable (memory gone), call skipped", L);
+        g_L = 0;
+        out = "(state gone)";
+        return 2;
+    }
     static uint32_t buf = HeapAlloc(kBufSize);
     if (src.size() >= kBufSize - 16) return 1;
     memcpy(G(buf), src.data(), src.size());
@@ -127,6 +138,23 @@ extern "C" void Hook_LuaPcall(Ctx* c) {
 }
 
 namespace {
+bool StateLooksAlive(uint32_t L);
+}
+namespace native {
+namespace {
+// Like StateLooksAlive, plus: the memory L, its global state, call info and stack live in is still mapped.
+bool LuaStateUsable(uint32_t L) {
+    if (!L || (L & 3) || L >= 0xfff00000u || !GuestRangeCommitted(L, 48)) return false;
+    if (!StateLooksAlive(L)) return false;
+    uint32_t g = R32(L + 16), ci = R32(L + 20), last = R32(L + 28), stack = R32(L + 32);
+    if (!GuestRangeCommitted(g, 128) || !GuestRangeCommitted(ci, 16)) return false;
+    if (!stack || last < stack || last - stack > (1u << 24) || !GuestRangeCommitted(stack, last - stack + 24)) return false;
+    uint32_t top = R32(L + 8), base = R32(L + 12);
+    return top >= stack && top <= last + 24 && base >= stack && base <= top;
+}
+}  // namespace
+}  // namespace native
+namespace {
 // A Lua 5.1 lua_State (32-bit): tt (byte 4) is LUA_TTHREAD, top +8, base +12, l_G +16.
 bool StateLooksAlive(uint32_t L) {
     if (!L || (L & 3) || L >= 0xfff00000u) return false;
@@ -137,11 +165,11 @@ bool StateLooksAlive(uint32_t L) {
 // The main thread of L's global state: global_State.mainthread sits at +100 (float lua_Number, 8-byte TValue
 // registry) or +112 (double); the right one points back to the same global state. 0 when neither does.
 uint32_t MainThread(uint32_t L) {
-    if (!StateLooksAlive(L)) return 0;
+    if (!LuaStateUsable(L)) return 0;
     uint32_t g = R32(L + 16);
     for (uint32_t off : {100u, 112u}) {
         uint32_t m = R32(g + off);
-        if (StateLooksAlive(m) && R32(m + 16) == g) return m;
+        if (LuaStateUsable(m) && R32(m + 16) == g) return m;
     }
     return 0;
 }
@@ -188,7 +216,8 @@ extern "C" void Hook_GameTick(Ctx* c) {
     static Cand s_cands[8];
     static int s_ncand = 0, s_next_slot = 0;
     static uint32_t s_good = 0;
-    uint32_t L = MainThread(g_tick_L.load(std::memory_order_relaxed));
+    // exchange: a state seen in an earlier tick is not trusted again unless the game runs it again
+    uint32_t L = MainThread(g_tick_L.exchange(0, std::memory_order_relaxed));
     if (L) {
         bool known = false;
         for (int i = 0; i < s_ncand; ++i) known |= s_cands[i].L == L;
@@ -251,6 +280,26 @@ extern "C" void Hook_GameTick(Ctx* c) {
     }
     // Script mods: every Mafia II/mods/scripts/*.lua, in name order, once per Lua state (a new state comes with each
     // mission load). Like ScriptHook's scripts on the PC, minus ScriptHook's own functions.
+    // Touch as a gamepad: the camera's sensitivity multiplier (see g_touch_cam_mult), back to 1 when the mode is off;
+    // set again for each new Lua state (mission load).
+    {
+        static float s_mult = 1.0f;
+        static uint32_t s_mult_L = 0;
+        const float want = native::TouchCamMultiplier();
+        if (want != s_mult || s_mult_L != g_L) {
+            char chunk[160];
+            snprintf(chunk, sizeof chunk,
+                     "local c = game.cameramanager:GetPlayerMainCamera(0) if c then c:SetSensitivityMultiplier(%.2f) end return 'ok'", want);
+            std::string out;
+            t_inside = true;
+            if (Eval(c, g_L, chunk, out) == 0) {
+                s_mult = want;
+                s_mult_L = g_L;
+                Log("camera: sensitivity multiplier %.2f", want);
+            }
+            t_inside = false;
+        }
+    }
     static uint32_t s_mods_L = 0;
     if (s_mods_L != g_L) {
         s_mods_L = g_L;

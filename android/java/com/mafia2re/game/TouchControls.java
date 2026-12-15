@@ -57,6 +57,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     static native int nativeMemoryMiB();
     static native void nativeSetFpsLimit(int fps);
     static native void nativeSetCameraMode(boolean camera);  // input.cpp: camera drags reach the game whole
+    static native void nativeSetCamSpeed(float gain);  // gamepad.cpp: camera speed in touch-as-gamepad mode
     static native void nativeSetPad(boolean on, float lx, float ly, float rx, float ry, float lt, float rt,
             int buttons);  // gamepad.cpp: the touch screen as XInput pad 0
     // m2_script.cpp: 1 a player exists, 2 in a vehicle, 4 a movie plays, 8 the player state is known
@@ -506,6 +507,11 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         hideWithPad = settings[8].value() != 0;
         autoRun = settings[9].value() != 0;
         camGain = settings[10].value() / 100f;
+        try {
+            nativeSetCamSpeed(camGain);  // also the camera speed of "Touch as a gamepad"
+        } catch (UnsatisfiedLinkError ignored) {
+            // older libmain
+        }
         invertY = settings[11].value() != 0;
         english = settings[LANG].value() == 1;
         aimToggle = settings[AIM_TOGGLE].value() == 1;
