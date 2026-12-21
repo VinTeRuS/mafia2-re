@@ -1274,6 +1274,7 @@ struct QueryState {
     uint32_t misses_this_frame = 0;
 };
 std::mutex g_query_mutex;
+float g_fl_view[9];  // frame_log: c17..c19 xyz of the last view-projection the game set
 std::atomic<uint32_t> g_fl_occ{0};  // frame_log: queries answered "not ready" this frame
 std::unordered_map<IDirect3DQuery9*, QueryState> g_queries;
 void QueryIssued(IDirect3DQuery9* q, uint32_t flags) {
@@ -1490,10 +1491,12 @@ M(IDirect3DDevice9, Present) {
             const auto now = std::chrono::steady_clock::now();
             const long long wall = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            Log("fl %lld %.1f m %d %d p %d %d %d %d %d %d %x q %u", wall,
+            Log("fl %lld %.1f m %d %d p %d %d %d %d %d %d %x q %u v %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", wall,
                 std::chrono::duration<double, std::milli>(now - prev).count(), g_fl_mouse[0].exchange(0),
                 g_fl_mouse[1].exchange(0), g_fl_pad[0].load(), g_fl_pad[1].load(), g_fl_pad[2].load(), g_fl_pad[3].load(),
-                g_fl_pad[4].load(), g_fl_pad[5].load(), g_fl_pad[6].load(), g_fl_occ.exchange(0));
+                g_fl_pad[4].load(), g_fl_pad[5].load(), g_fl_pad[6].load(), g_fl_occ.exchange(0),
+                g_fl_view[0], g_fl_view[1], g_fl_view[2], g_fl_view[3], g_fl_view[4], g_fl_view[5], g_fl_view[6], g_fl_view[7],
+                g_fl_view[8]);
             prev = now;
         }
     }
@@ -2484,6 +2487,17 @@ void GpuFrame(IDirect3DDevice9* dev, uint64_t frame) {
     }
 }
 
+// The game sets the view-projection in c17..c20 every frame; frame_log keeps its 3x3 rotation part.
+void Manual_IDirect3DDevice9_SetVertexShaderConstantF(Ctx* c) {
+    static const bool fl = SettingInt("frame_log", 0) != 0;
+    const uint32_t start = Arg(c, 1), count = Arg(c, 3);
+    if (fl && start <= 19 && start + count > 17) {  // the game may set c17..c19 in separate calls
+        const float* f = reinterpret_cast<const float*>(Ptr<void>(Arg(c, 2)));
+        for (uint32_t r = std::max(start, 17u); r < std::min(start + count, 20u); r++) memcpy(g_fl_view + (r - 17) * 3, f + (r - start) * 4, 12);
+    }
+    auto r = Host<IDirect3DDevice9>(Arg(c, 0))->SetVertexShaderConstantF(start, reinterpret_cast<const float*>(Ptr<void>(Arg(c, 2))), count);
+    Return(c, (uint32_t)r, 4);
+}
 #include "d3d9_gen.inc"
 
 namespace {

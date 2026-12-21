@@ -23,6 +23,16 @@ namespace native {
 
 namespace {
 
+void LogWaits() {
+    std::string waits = DescribeWaits();
+    for (size_t a = 0, b; a < waits.size(); a = b + 1) {
+        b = waits.find('\n', a);
+        if (b == std::string::npos) b = waits.size();
+        if (b > a) Log("%s", waits.substr(a, b - a).c_str());
+    }
+}
+
+
 struct Registered {
     pthread_t handle;
     int tid;
@@ -156,6 +166,8 @@ void Run(int seconds) {
                     uint64_t rc, rrq;
                     TaskState(rt, &rst, &rc, &rrq);
                     Log("stall watch: render thread %d state %c", rt, rst);
+                    static int waits_logged = 0;  // what the blocked threads wait on (is the render thread's event set?)
+                    if (waits_logged++ < 20) LogWaits();
                     tgkill(getpid(), rt, SIGUSR2);
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
@@ -196,12 +208,7 @@ void Run(int seconds) {
                            "or load another driver in the gear menu → System → GPU driver. Your progress is in the last save.");
         }
         // which object each blocked thread waits on (an event nobody sets, a semaphore at 0, a mutex's owner): #74
-        std::string waits = DescribeWaits();
-        for (size_t a = 0, b; a < waits.size(); a = b + 1) {
-            b = waits.find('\n', a);
-            if (b == std::string::npos) b = waits.size();
-            if (b > a) Log("%s", waits.substr(a, b - a).c_str());
-        }
+        LogWaits();
     }
 }
 

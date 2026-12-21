@@ -159,7 +159,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     private float opacity, scale;
     private boolean vibrate, showFps, hideWithPad, autoRun, invertY;
     // the situation: in a car (from the game, or toggled by F when the game cannot tell), the "more" row, a movie
-    private boolean inCar, manualCar, stateKnown, lastPlayer, moreOpen, weaponOpen, movie;
+    private boolean inCar, manualCar, stateKnown, everKnown, lastPlayer, moreOpen, weaponOpen, movie;
     private long showDuringMovieUntil;
     private float camGain;
     private boolean padConnected;
@@ -443,7 +443,8 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             lastPlayer = player;
             if (!editing && !panelOpen) gameMode = player;  // into a mission: game controls; back to the menus: menu
         }
-        inCar = stateKnown ? (s & 2) != 0 : manualCar;
+        // an unknown state (Lua state swapped for a moment, #120) keeps the last known layout; manualCar only before any
+        if (stateKnown) { inCar = (s & 2) != 0; everKnown = true; } else if (!everKnown) inCar = manualCar;
         if (gameMode != sentCameraMode) {
             sentCameraMode = gameMode;
             try {
@@ -864,7 +865,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             return;
         }
         if ((b.ctx & WEAP) != 0) weaponOpen = false;  // a weapon group was picked
-        if (b.keycode == KeyEvent.KEYCODE_F && !stateKnown) manualCar = !manualCar;  // the game cannot tell: guess
+        if (b.keycode == KeyEvent.KEYCODE_F && !stateKnown) manualCar = !inCar;  // the game cannot tell: guess
         if (aimToggle && "aim".equals(b.icon)) {
             aimLatched = !aimLatched;
             mouseButton(MOUSE_RIGHT, aimLatched, lastMouseX, lastMouseY);
