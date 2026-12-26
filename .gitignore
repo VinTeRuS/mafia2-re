@@ -9,3 +9,4 @@ __pycache__/
 *.sds
 *.bik
 *.sc
+third_party/recompkit

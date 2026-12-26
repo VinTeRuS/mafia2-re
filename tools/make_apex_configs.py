@@ -8,7 +8,7 @@ BASES = {"release": 0x10400000, "clothing": 0x10500000, "destructible": 0x106000
          "iofx": 0x10800000, "particles": 0x10900000}
 for name, base in BASES.items():
     dll = os.path.expanduser(f"~/mafia2-re-data/physx/apex_{name}.dll")
-    out = subprocess.run([sys.executable, "-I", f"{ROOT}/third_party/x86recomp/tools/find_helpers.py",
+    out = subprocess.run([sys.executable, "-I", f"{ROOT}/third_party/recompkit/recomp/find_helpers.py",
                           f"{ROOT}/tools/recomp/game.py", dll], capture_output=True, text=True).stdout
     m = re.search(r"^INLINE_HELPERS = (\{.*\})", out, re.M)
     helpers = m.group(1) if m else "{}"

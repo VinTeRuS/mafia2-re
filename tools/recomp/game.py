@@ -1,4 +1,4 @@
-# Recompiler settings for Mafia II (2010, GOG original mafia2.exe; sha256 in re/target.sha256), read by third_party/x86recomp.
+# Recompiler settings for Mafia II (2010, GOG original mafia2.exe; sha256 in re/target.sha256), read by third_party/recompkit.
 # Static MSVC 2010 CRT, base 0x400000, no .reloc. Addresses from Ghidra's names.
 import os
 

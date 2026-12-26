@@ -4,9 +4,9 @@
 #                                libmain.so for the APK (android/build-apk.sh), against the libraries from
 #                                android/build-deps.sh
 PLATFORM ?= linux
-# Generated at the exe's own base: third_party/x86recomp/tools/recomp.py --functions all --split 400 --out build/recomp/all
+# Generated at the exe's own base: third_party/recompkit/recomp/recomp.py --functions all --split 400 --out build/recomp/all
 RECOMP_DIR ?= ../../build/recomp/all
-RUNTIME := ../../third_party/x86recomp/runtime
+RUNTIME := ../../third_party/recompkit/runtime
 DXVK ?= $(HOME)/mafia2-re-data/deps/dxvk
 # Guest memory: a 4 GiB window at 64 GiB (guest.h kGuestBase), clear of the low 4 GiB that Android's Java heap and
 # Qualcomm's GPU driver use.

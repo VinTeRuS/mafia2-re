@@ -1274,7 +1274,23 @@ struct QueryState {
     uint32_t misses_this_frame = 0;
 };
 std::mutex g_query_mutex;
-float g_fl_view[9];  // frame_log: c17..c19 xyz of the last view-projection the game set
+float g_fl_view[9];  // frame_log: x, y and w rows (xyz) of the view-projection that drew the most this frame (the main scene)
+// frame_log: the view-projection as last set, the draws before it was set, and the longest-lived value so far this frame
+struct FlView { float cur[9] = {}; uint32_t since = 0, best = 0; } g_fl_cur;
+void FlViewSeal() {  // the current matrix ends here (a new one is set, or the frame ends): keep it if it drew most
+    const uint32_t d = g_frame_draws >= g_fl_cur.since ? g_frame_draws - g_fl_cur.since : 0;
+    if (d > g_fl_cur.best) g_fl_cur.best = d, memcpy(g_fl_view, g_fl_cur.cur, sizeof g_fl_view);
+    g_fl_cur.since = g_frame_draws;
+}
+// Four constant registers that look like a wide-screen perspective view-projection: the w row is the unit view direction,
+// the x and y rows are perpendicular to it and to each other, y longer than x by the aspect ratio.
+bool FlIsViewProj(const float* m) {
+    const float *x = m, *y = m + 4, *w = m + 12;
+    auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float xx = dot(x, x), yy = dot(y, y);
+    return std::fabs(dot(w, w) - 1) < 1e-3f && xx > 0.04f && yy > 1.4f * xx && yy < 6 * xx &&
+           std::fabs(dot(x, w)) < 1e-2f && std::fabs(dot(y, w)) < 1e-2f && std::fabs(dot(x, y)) < 1e-2f;
+}
 std::atomic<uint32_t> g_fl_occ{0};  // frame_log: queries answered "not ready" this frame
 std::unordered_map<IDirect3DQuery9*, QueryState> g_queries;
 void QueryIssued(IDirect3DQuery9* q, uint32_t flags) {
@@ -1486,18 +1502,20 @@ M(IDirect3DDevice9, Present) {
     {
         static const bool on = SettingInt("frame_log", 0) != 0;
         if (on) {
-            extern std::atomic<int> g_fl_mouse[2], g_fl_pad[7];
+            extern std::atomic<int> g_fl_mouse[2], g_fl_pad[8];
+            FlViewSeal();
             static auto prev = std::chrono::steady_clock::now();
             const auto now = std::chrono::steady_clock::now();
             const long long wall = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            Log("fl %lld %.1f m %d %d p %d %d %d %d %d %d %x q %u v %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", wall,
+            Log("fl %lld %.1f m %d %d p %d %d %d %d %d %d %x r %d q %u v %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", wall,
                 std::chrono::duration<double, std::milli>(now - prev).count(), g_fl_mouse[0].exchange(0),
                 g_fl_mouse[1].exchange(0), g_fl_pad[0].load(), g_fl_pad[1].load(), g_fl_pad[2].load(), g_fl_pad[3].load(),
-                g_fl_pad[4].load(), g_fl_pad[5].load(), g_fl_pad[6].load(), g_fl_occ.exchange(0),
+                g_fl_pad[4].load(), g_fl_pad[5].load(), g_fl_pad[6].load(), g_fl_pad[7].exchange(0), g_fl_occ.exchange(0),
                 g_fl_view[0], g_fl_view[1], g_fl_view[2], g_fl_view[3], g_fl_view[4], g_fl_view[5], g_fl_view[6], g_fl_view[7],
                 g_fl_view[8]);
             prev = now;
+            g_fl_cur.best = 0;
         }
     }
     // FPS over the last second, for the on-screen counter (TouchControls.nativeFps).
@@ -1810,23 +1828,28 @@ M(IDirect3DCubeTexture9, GetCubeMapSurface) {
 }
 M(IDirect3DTexture9, LockRect) {
     // (this, Level, pLockedRect, pRect, Flags)
+    // The game's texture creation (0x17ad1e0) takes used textures from a pool and fills every level whole. DXVK has freed
+    // their CPU copy by then and would read the old picture back, waiting for the GPU (#49): DISCARD says it is not
+    // needed. The caller is known by its return address, past the 8 bytes of locals of the lock wrapper 0x179fe90.
+    DWORD flags = Arg(c, 4);
+    if (!flags && !Arg(c, 3) && Arg(c, 7) == 0x017ad56du) flags = D3DLOCK_DISCARD;
     auto* t = Host<IDirect3DTexture9>(Arg(c, 0));
     uint32_t level = Arg(c, 1);
     const RECT* rect = Ptr<RECT>(Arg(c, 3));
     if (const TexAdapt* a = AdaptOf(t)) {
         TexAdapt copy = *a;
-        HRESULT hr = AdaptedLockRect(t, level, copy, level, rect, Arg(c, 4), Arg(c, 2),
+        HRESULT hr = AdaptedLockRect(t, level, copy, level, rect, flags, Arg(c, 2),
                                      [&](UINT host_level, D3DLOCKED_RECT* lr) {
-                                         return t->LockRect(host_level, lr, rect, Arg(c, 4));
+                                         return t->LockRect(host_level, lr, rect, flags);
                                      });
         Return(c, uint32_t(hr), 5);
         return;
     }
     D3DLOCKED_RECT lr;
-    HRESULT hr = t->LockRect(level, &lr, rect, Arg(c, 4));
+    HRESULT hr = t->LockRect(level, &lr, rect, flags);
     D3DSURFACE_DESC desc;
     t->GetLevelDesc(level, &desc);
-    LockRectCommon(c, t, level, hr, lr, desc, rect, Arg(c, 4), Arg(c, 2), 5);
+    LockRectCommon(c, t, level, hr, lr, desc, rect, flags, Arg(c, 2), 5);
 }
 M(IDirect3DTexture9, UnlockRect) {
     auto* t = Host<IDirect3DTexture9>(Arg(c, 0));
@@ -2487,13 +2510,18 @@ void GpuFrame(IDirect3DDevice9* dev, uint64_t frame) {
     }
 }
 
-// The game sets the view-projection in c17..c20 every frame; frame_log keeps its 3x3 rotation part.
+// frame_log: finds the camera among the constants, in whatever register it is set.
 void Manual_IDirect3DDevice9_SetVertexShaderConstantF(Ctx* c) {
     static const bool fl = SettingInt("frame_log", 0) != 0;
     const uint32_t start = Arg(c, 1), count = Arg(c, 3);
-    if (fl && start <= 19 && start + count > 17) {  // the game may set c17..c19 in separate calls
+    if (fl) {
         const float* f = reinterpret_cast<const float*>(Ptr<void>(Arg(c, 2)));
-        for (uint32_t r = std::max(start, 17u); r < std::min(start + count, 20u); r++) memcpy(g_fl_view + (r - 17) * 3, f + (r - start) * 4, 12);
+        for (uint32_t i = 0; i + 4 <= count; i++, f += 4) {
+            if (!FlIsViewProj(f)) continue;
+            FlViewSeal();
+            memcpy(g_fl_cur.cur, f, 12), memcpy(g_fl_cur.cur + 3, f + 4, 12), memcpy(g_fl_cur.cur + 6, f + 12, 12);
+            break;
+        }
     }
     auto r = Host<IDirect3DDevice9>(Arg(c, 0))->SetVertexShaderConstantF(start, reinterpret_cast<const float*>(Ptr<void>(Arg(c, 2))), count);
     Return(c, (uint32_t)r, 4);

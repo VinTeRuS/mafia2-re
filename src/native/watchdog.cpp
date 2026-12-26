@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <unwind.h>
 
@@ -32,6 +33,53 @@ void LogWaits() {
     }
 }
 
+
+// DXVK's own threads (dxvk-cs, dxvk-submit, dxvk-queue...): #49 #123 freeze with the game thread spinning in DXVK's
+// wait for a buffer's last GPU use; where these threads wait shows whether the submission or the GPU is stuck.
+void DumpDxvkThreads() {
+    DIR* d = opendir("/proc/self/task");
+    if (!d) return;
+    std::vector<int> tids;
+    while (dirent* e = readdir(d)) {
+        int tid = atoi(e->d_name);
+        if (tid <= 0) continue;
+        char path[64], comm[32] = {};
+        snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+        if (FILE* f = fopen(path, "r")) {
+            if (!fgets(comm, sizeof comm, f)) comm[0] = 0;
+            fclose(f);
+        }
+        if (strncmp(comm, "dxvk", 4) == 0) tids.push_back(tid);
+    }
+    closedir(d);
+    // Only /proc is read: a signal could turn an EINTR inside a driver wait into a Vulkan error.
+    auto read = [](int tid, const char* file, char* buf, size_t n) {
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/%s", tid, file);
+        buf[0] = 0;
+        if (FILE* f = fopen(path, "r")) {
+            size_t got = fread(buf, 1, n - 1, f);
+            buf[got] = 0;
+            fclose(f);
+        }
+        buf[strcspn(buf, "\n")] = 0;
+    };
+    for (int tid : tids) {
+        char comm[32], stat[512], wchan[64], sc[128];
+        read(tid, "comm", comm, sizeof comm);
+        read(tid, "stat", stat, sizeof stat);
+        read(tid, "wchan", wchan, sizeof wchan);
+        read(tid, "syscall", sc, sizeof sc);
+        char state = '?';
+        unsigned long long ut = 0, st = 0;
+        if (const char* p = strrchr(stat, ')'); p && p[1] == ' ') {
+            state = p[2];
+            sscanf(p + 4, "%*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &ut, &st);
+        }
+        Log("watchdog: dxvk thread %d %s state %c utime %llu stime %llu ticks, wchan %s, syscall %s", tid, comm, state,
+            ut, st, wchan, sc);
+    }
+}
 
 struct Registered {
     pthread_t handle;
@@ -168,6 +216,7 @@ void Run(int seconds) {
                     Log("stall watch: render thread %d state %c", rt, rst);
                     static int waits_logged = 0;  // what the blocked threads wait on (is the render thread's event set?)
                     if (waits_logged++ < 20) LogWaits();
+                    if (waits_logged <= 3) DumpDxvkThreads();
                     tgkill(getpid(), rt, SIGUSR2);
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
@@ -209,6 +258,7 @@ void Run(int seconds) {
         }
         // which object each blocked thread waits on (an event nobody sets, a semaphore at 0, a mutex's owner): #74
         LogWaits();
+        DumpDxvkThreads();
     }
 }
 

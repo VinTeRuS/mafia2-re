@@ -10,9 +10,26 @@ diff -ruN a/meson.build b/meson.build
  
    if cpu_family == 'x86'
      if dxvk_compiler.has_argument('-msse') and dxvk_compiler.has_argument('-msse2')
+diff -ruN a/src/d3d9/d3d9_common_buffer.cpp b/src/d3d9/d3d9_common_buffer.cpp
+--- a/src/d3d9/d3d9_common_buffer.cpp	2022-07-27 00:45:31.000000000 +0300
++++ b/src/d3d9/d3d9_common_buffer.cpp	2026-12-25 21:14:19.665430969 +0200
+@@ -10,8 +10,12 @@
+     const D3D9_BUFFER_DESC*  pDesc) 
+     : m_parent ( pDevice ), m_desc ( *pDesc ) {
+     m_buffer = CreateBuffer();
+-    if (GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER)
++    if (GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER) {
+       m_stagingBuffer = CreateStagingBuffer();
++      // Upload through temporary memory from the start (as DXVK 2.x does), not after the first lock that had to wait
++      // for the GPU: on Mali such a wait took seconds or never ended.
++      m_uploadUsingStaging = true;
++    }
+ 
+     m_sliceHandle = GetMapBuffer()->getSliceHandle();
+ 
 diff -ruN a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
 --- a/src/d3d9/d3d9_device.cpp	2022-07-27 00:45:31.000000000 +0300
-+++ b/src/d3d9/d3d9_device.cpp	2026-11-14 16:15:58.282329002 +0200
++++ b/src/d3d9/d3d9_device.cpp	2026-12-25 21:14:19.670338866 +0200
 @@ -31,6 +31,9 @@
  
  namespace dxvk {
@@ -82,6 +99,15 @@ diff -ruN a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
      enabled.core.features.independentBlend = VK_TRUE;
  
      // D3D10 level hardware supports this in D3D9 native.
+@@ -4171,6 +4175,8 @@
+       // calling app promises not to overwrite data that is in use
+       // or is reading. Remember! This will only trigger for MANAGED resources
+       // that cannot get affected by GPU, therefore readonly is A-OK for NOT waiting.
++      if (managed)  // from the first lock on, see D3D9CommonBuffer's constructor
++        pResource->EnableStagingBufferUploads(Subresource);
+       const bool usesStagingBuffer = pResource->DoesStagingBufferUploads(Subresource);
+       const bool skipWait = (scratch || managed || (systemmem && !wasWrittenByGPU))
+         && (usesStagingBuffer || readOnly);
 diff -ruN a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
 --- a/src/d3d9/d3d9_swapchain.cpp	2022-07-27 00:45:31.000000000 +0300
 +++ b/src/d3d9/d3d9_swapchain.cpp	2026-11-14 16:16:47.308357890 +0200

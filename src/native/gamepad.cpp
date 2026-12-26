@@ -10,10 +10,11 @@
 #include <mutex>
 #include <string>
 
+#include <chrono>
 #include "guest.h"
 
 namespace native {
-std::atomic<int> g_fl_pad[7];  // frame_log (d3d9.cpp): lx ly rx ry lt rt buttons
+std::atomic<int> g_fl_pad[8];  // frame_log (d3d9.cpp): lx ly rx ry lt rt buttons, [7] XInputGetState calls this frame
 
 namespace {
 
@@ -158,6 +159,7 @@ void x_XInputGetState(Ctx* c) {
     // XINPUT_STATE: dwPacketNumber, XINPUT_GAMEPAD {wButtons, bLeftTrigger, bRightTrigger, sThumbLX, sThumbLY,
     // sThumbRX, sThumbRY}
     std::lock_guard<std::mutex> lock(g_mutex);
+    ++g_fl_pad[7];
     if (Fake(Arg(c, 0))) {
         WriteState(Arg(c, 1), g_fake_buttons, g_fake_lt, g_fake_rt, g_fake_axes);
         NoteState(Arg(c, 1));
@@ -198,6 +200,21 @@ void x_XInputGetState(Ctx* c) {
     uint32_t s = Arg(c, 1);
     W32(s, ++g_packet);
     W16(s + 4, buttons);
+    W16(s + 8, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTX, false)));
+    W16(s + 10, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTY, true)));
+    // Several reads within one frame (back to back) get the same triggers and right stick, and move the median's
+    // history once: otherwise the game's input, aiming and camera code can see different stick values in one frame.
+    static uint8_t cached_t[4][2] = {};
+    static uint16_t cached_s[4][2] = {};
+    static std::chrono::steady_clock::time_point cached_at[4];
+    const uint32_t slot = Arg(c, 0) & 3;
+    const auto tnow = std::chrono::steady_clock::now();
+    const bool repeat = tnow - cached_at[slot] < std::chrono::milliseconds(3);
+    if (repeat) {
+        W8(s + 6, cached_t[slot][0]), W8(s + 7, cached_t[slot][1]);
+        W16(s + 12, cached_s[slot][0]), W16(s + 14, cached_s[slot][1]);
+    } else {
+    cached_at[slot] = tnow;
     // Triggers: XInput's own threshold (30 of 255) and the median of the last three reads, like the right stick below.
     // A trigger that read a stray value for a read or two (#82: "LT flips 0/255 by itself") is the suspected cause
     // of the one-frame view jumps with pads (#105 #106 videos): aiming starts for a frame, the view moves one aim step.
@@ -212,10 +229,9 @@ void x_XInputGetState(Ctx* c) {
             thist[pad][t][0] = y;
             thist[pad][t][1] = z;
             W8(s + 6 + t, std::max(std::min(x, y), std::min(std::max(x, y), z)));
+            cached_t[slot][t] = R8(s + 6 + t);
         }
     }
-    W16(s + 8, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTX, false)));
-    W16(s + 10, uint16_t(Axis(p, SDL_CONTROLLER_AXIS_LEFTY, true)));
     // Right stick: the median of the last three reads per pad. Logs of #34 (Retroid Pocket 5, Razer Kishi V2) showed
     // the Y axis spanning -32768..32766 within a second while aiming; a one-read spike is dropped, a real move passes
     // a read (~33 ms) later.
@@ -229,7 +245,9 @@ void x_XInputGetState(Ctx* c) {
             hist[pad][a][0] = y;
             hist[pad][a][1] = z;
             W16(s + 12 + 2 * a, uint16_t(med));
+            cached_s[slot][a] = uint16_t(med);
         }
+    }
     }
     // input_log = 1: the range of the triggers and the right stick each second (camera jumps while aiming, #34 #52)
     static const bool log = SettingInt("input_log", 0) != 0;

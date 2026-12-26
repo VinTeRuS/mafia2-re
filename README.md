@@ -102,7 +102,7 @@ builds won't work.
 ## What's in the repo
 
 My own code: the Win32/D3D9/DirectSound host (`src/native`), the Android app (`android/`, Java: touch controls and
-settings), build and test scripts (`tools/`) and the recompiler (`third_party/x86recomp`). Hand-written replacements
+settings), build and test scripts (`tools/`) and the shared recompiler (`third_party/recompkit`, a link to recompkit, a separate private repository). Hand-written replacements
 for a few hot game functions are checked against the original machine code (`tools/difftest`). No game files and no
 recompiled game code: that code is generated from your own copy of the game at build time.
 

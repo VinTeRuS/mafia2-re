@@ -358,6 +358,39 @@ extern "C" void RecompLongjmp(Ctx* ctx, uint32_t guest_buf, uint32_t value) {
     longjmp(s->host, 1);
 }
 
+// ---- C++ exception landings (runtime.h): one host jmp_buf per EH registration node. Nothing calls RecompEhResume yet
+// (the CRT's _JumpToContinuation is not hooked), so landings are never taken; they only have to link. ----
+namespace {
+struct EhSlot {
+    jmp_buf host;
+    Ctx* guest_ctx;
+    Ctx* host_ctx;
+    uint32_t target;
+};
+thread_local std::map<uint32_t, EhSlot> tl_eh;
+}  // namespace
+
+extern "C" jmp_buf* RecompEhPrepare(Ctx* ctx, uint32_t node) {
+    EhSlot& s = tl_eh[node];
+    s.guest_ctx = ctx;
+    s.host_ctx = tl_ctx;
+    return &s.host;
+}
+
+extern "C" void RecompEhResume(Ctx* ctx, uint32_t node, uint32_t target) {
+    auto it = tl_eh.find(node);
+    if (it == tl_eh.end()) Fatal("C++ catch for node %08x without a landing (target %08x)", node, target);
+    it->second.target = target;
+    if (it->second.guest_ctx != ctx) *it->second.guest_ctx = *ctx;
+    longjmp(it->second.host, 1);
+}
+
+extern "C" void RecompEhLand(Ctx* ctx, uint32_t node) {
+    EhSlot& s = tl_eh[node];
+    tl_ctx = s.host_ctx;
+    RecompDispatch(ctx, s.target);
+}
+
 namespace native {
 
 uint32_t GuestCall(uint32_t va, std::initializer_list<uint32_t> args, uint32_t ecx, uint32_t* edx_out) {

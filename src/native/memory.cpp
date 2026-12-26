@@ -129,7 +129,12 @@ int ClassFor(uint32_t total) {
 
 void InitGuestMemory() {
     void* want = reinterpret_cast<void*>(static_cast<uintptr_t>(kGuestBase));
-    void* p = mmap(want, kWindow, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    // Generated code folds [reg + small disp] into 64-bit host addressing (recomp.py --guard-disp): guard pages
+    // below and above the window keep a stray access that would have wrapped at 4 GiB from hitting anything.
+    constexpr size_t kGuard = 0x20000;
+    char* all = static_cast<char*>(mmap(static_cast<char*>(want) - kGuard, kWindow + 2 * kGuard, PROT_NONE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0));
+    void* p = all == MAP_FAILED ? MAP_FAILED : all + kGuard;
     if (p != want) {
         Fatal("cannot reserve the guest address space at %llx (%s)", (unsigned long long)kGuestBase,
               p == MAP_FAILED ? strerror(errno) : "taken");
@@ -137,6 +142,7 @@ void InitGuestMemory() {
     // The first page reads as zeros: the movie player reads a cleared descriptor for one frame when a script stops a
     // preview (FUN_006a7ae0, [0x2a0] == 0 while still in the playing state). Writes through null still fault.
     mprotect(p, 4096, PROT_READ);
+    mprotect(static_cast<char*>(p) + kWindow, 4096, PROT_READ);  // where a wrapped read of the zero page now lands
     g_free[kArenaLo] = kArenaHi - kArenaLo;
     Log("memory: guest window at %llx, arena %u MiB", (unsigned long long)kGuestBase, (kArenaHi - kArenaLo) >> 20);
     InitClasses();
