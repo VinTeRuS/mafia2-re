@@ -304,3 +304,21 @@ diff -ruN a/src/wsi/sdl2/wsi_presenter_sdl2.cpp b/src/wsi/sdl2/wsi_presenter_sdl
      return SDL_Vulkan_CreateSurface(window, vki->instance(), pSurface)
           ? VK_SUCCESS
           : VK_ERROR_OUT_OF_HOST_MEMORY;
+--- a/src/util/platform/util_env_linux.cpp
++++ b/src/util/platform/util_env_linux.cpp
+@@ -4,6 +4,7 @@
+ #include <filesystem>
+ #include <unistd.h>
+ #include <limits.h>
++#include <pthread.h>
+ 
+ namespace dxvk::env {
+ 
+@@ -17,6 +18,7 @@
+   
+   
+   void setThreadName(const std::string& name) {
++    pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());  // the port finds DXVK's threads by name
+   }
+ 
+ 

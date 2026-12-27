@@ -11,12 +11,13 @@ LONGJMP_TARGETS = {0x00e796ec}       # ___longjmp_internal (to be verified)
 SETJMP_IAT = set()
 LONGJMP_IAT = set()
 INLINE_HELPERS = {0x00e731c0: "allmul", 0x00e760e0: "allshl", 0x00e79a10: "aullshr",
-                  0x00e749d0: "chkstk", 0x00e75b20: "chkstk16", 0x00e75b36: "chkstk8", 0x00e74a00: "ftol2"}
+                  0x00e749d0: "chkstk", 0x00e75b20: "chkstk16", 0x00e75b36: "chkstk8", 0x00e74a36: "ftol2"}
 INLINE_IMPORTS = {}
 NATIVE_ALWAYS = True
 NATIVE_OVERRIDES = {0x00e73200, 0x00e75b50, 0x00790817,  # memcpy/memmove (Native_<va>, src/native/m2_imports.cpp)
+                    0x00e72ba0, 0x00e74a00,  # memset, _ftol2_sse
                     0x01652180, 0x016522a0}  # box vs frustum planes (m2_cull.h, difftest tools/difftest/cull_test.sh)
-TRACE_HOOKS = True
+TRACE_HOOKS = False  # True: the debug console's `fn` (a check at every function entry)
 PRE_HOOKS = {0x5d3f80: "Hook_LuaPcall", 0x5a0e70: "Hook_GameTick", 0x58c070: "Hook_GameTick",  # host-side Lua (m2_script.cpp)
              # the video options' setters (profile load and the options menu): forced values from mafia2re.ini (m2_imports.cpp)
              0xb500a0: "Hook_SetAmbientOcclusion", 0xb500d0: "Hook_SetShadowQuality", 0xb50100: "Hook_SetGeometryDetail",

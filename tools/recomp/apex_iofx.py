@@ -10,4 +10,4 @@ INLINE_HELPERS = {0x10036650: "aullshr", 0x1003cd60: "allmul", 0x10048b30: "chks
 JUMP_TABLES = {}
 NATIVE_ALWAYS = True
 NATIVE_OVERRIDES = {0x10029710, 0x10035fc0}  # memcpy/memmove (Native_<va>, src/native/m2_imports.cpp)
-TRACE_HOOKS = True
+TRACE_HOOKS = False  # True: the debug console's `fn` (a check at every function entry)

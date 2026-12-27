@@ -585,6 +585,16 @@ extern "C" void Native_016522a0(Ctx* c) {
     native::Return(c, M2CullBoxAll(native::Ptr<float>(native::Arg(c, 0)), native::Ptr<float>(native::Arg(c, 1)),
                                    native::Ptr<float>(native::Arg(c, 2)), int32_t(native::Arg(c, 3))), 0);
 }
+extern "C" void Native_00e72ba0(Ctx* c) {  // cdecl void* memset(void* dst, int v, size_t n)
+    const uint32_t dst = native::Arg(c, 0), n = native::Arg(c, 2);
+    if (n) memset(native::Ptr<void>(dst), int(native::Arg(c, 1) & 0xff), n);
+    native::Return(c, dst, 0);
+}
+extern "C" void Native_00e74a00(Ctx* c) {  // _ftol2_sse: cvttsd2si of st(0), 0x80000000 when it does not fit
+    const double v = c->st[c->st_top];
+    c->st_top = (c->st_top + 1) & 7;
+    native::Return(c, v > -2147483649.0 && v < 2147483648.0 ? uint32_t(int32_t(v)) : 0x80000000u, 0);
+}
 extern "C" void Native_00e73200(Ctx* c) { NativeMemmove(c); }
 extern "C" void Native_00e75b50(Ctx* c) { NativeMemmove(c); }
 extern "C" void Native_101e19c0(Ctx* c) { NativeMemmove(c); }

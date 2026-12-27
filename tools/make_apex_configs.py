@@ -24,6 +24,6 @@ INLINE_HELPERS = {helpers}
 JUMP_TABLES = {{}}
 NATIVE_ALWAYS = True
 NATIVE_OVERRIDES = set()
-TRACE_HOOKS = True
+TRACE_HOOKS = False  # True: the debug console's `fn` (a check at every function entry)
 ''')
     print(name, helpers)
