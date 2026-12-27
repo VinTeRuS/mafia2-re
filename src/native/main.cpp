@@ -386,6 +386,7 @@ int main(int argc, char** argv) {
     if (const char* internal = SDL_AndroidGetInternalStoragePath()) {
         mesa_cache = std::string(internal) + "/mesa_shader_cache";
         setenv("MESA_SHADER_CACHE_DIR", mesa_cache.c_str(), 0);
+        setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);  // Mesa turns the cache off by default on Android (#124)
         setenv("MESA_SHADER_CACHE_MAX_SIZE", "1G", 0);
     }
     if (!g_game_dir) {
