@@ -29,6 +29,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <tuple>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -502,7 +503,100 @@ bool MirrorUnlock(void* object) {
     return true;
 }
 
+// Sparse draws: from the start of chapter 2 the city has ~200 draws a frame of ~120 separate triangles each, whose
+// indices are scattered over a shared buffer of 65000 vertices. Older Mali GPUs (Bifrost: G52, G76) shade the whole
+// range between the lowest and the highest index: 10 million vertices a frame, and the GPU hangs (#126 #128).
+// Such a draw gets its own small vertex buffer, filled once in index order; the game's buffers are static.
+struct SparseMesh {
+    IDirect3DIndexBuffer9* ib;
+    IDirect3DVertexBuffer9* vb;
+    uint32_t start, prims, stride, offset;
+    int32_t base;
+    bool operator<(const SparseMesh& o) const {
+        return std::tie(ib, vb, start, prims, stride, offset, base) <
+               std::tie(o.ib, o.vb, o.start, o.prims, o.stride, o.offset, o.base);
+    }
+};
+std::mutex g_sparse_mutex;
+std::map<SparseMesh, IDirect3DVertexBuffer9*> g_sparse;  // nullptr: draw it as the game does
+
+// The game changes or releases a buffer: the copies made from it are stale.
+void SparseForget(void* buffer) {
+    std::lock_guard<std::mutex> lock(g_sparse_mutex);
+    for (auto it = g_sparse.begin(); it != g_sparse.end();) {
+        if (it->first.ib != buffer && it->first.vb != buffer) { ++it; continue; }
+        if (it->second) it->second->Release();
+        it = g_sparse.erase(it);
+    }
+}
+
+IDirect3DVertexBuffer9* SparseBuild(IDirect3DDevice9* d, const SparseMesh& m) {
+    D3DINDEXBUFFER_DESC id{};
+    D3DVERTEXBUFFER_DESC vd{};
+    if (FAILED(m.ib->GetDesc(&id)) || FAILED(m.vb->GetDesc(&vd))) return nullptr;
+    const uint32_t n = m.prims * 3, isize = id.Format == D3DFMT_INDEX32 ? 4 : 2;
+    if (id.Pool != D3DPOOL_MANAGED || vd.Pool != D3DPOOL_MANAGED || ((id.Usage | vd.Usage) & D3DUSAGE_DYNAMIC) ||
+        (uint64_t(m.start) + n) * isize > id.Size)
+        return nullptr;
+    void *ip = nullptr, *vp = nullptr, *op = nullptr;
+    IDirect3DVertexBuffer9* out = nullptr;
+    if (FAILED(m.ib->Lock(0, 0, &ip, D3DLOCK_READONLY))) return nullptr;
+    if (SUCCEEDED(m.vb->Lock(0, 0, &vp, D3DLOCK_READONLY))) {
+        if (SUCCEEDED(d->CreateVertexBuffer(n * m.stride, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &out, nullptr)) &&
+            SUCCEEDED(out->Lock(0, 0, &op, 0))) {
+            bool ok = true;
+            for (uint32_t i = 0; i < n && ok; ++i) {
+                const uint32_t v = isize == 4 ? static_cast<uint32_t*>(ip)[m.start + i] : static_cast<uint16_t*>(ip)[m.start + i];
+                const int64_t at = (int64_t(v) + m.base) * m.stride + m.offset;
+                ok = at >= 0 && at + m.stride <= vd.Size;
+                if (ok) memcpy(static_cast<char*>(op) + size_t(i) * m.stride, static_cast<char*>(vp) + at, m.stride);
+            }
+            out->Unlock();
+            if (!ok) { out->Release(); out = nullptr; }
+        } else if (out) {
+            out->Release();
+            out = nullptr;
+        }
+        m.vb->Unlock();
+    }
+    m.ib->Unlock();
+    return out;
+}
+
+// Draws it and returns true, or returns false: an ordinary draw.
+bool SparseDraw(IDirect3DDevice9* d, uint32_t prim, int32_t base, uint32_t vertices, uint32_t start, uint32_t prims, HRESULT* hr) {
+    if (prim != D3DPT_TRIANGLELIST || vertices < 4096 || !prims || vertices / 24 < prims) return false;
+    UINT freq = 1, elements = 0;
+    d->GetStreamSourceFreq(0, &freq);
+    if (freq != 1) return false;
+    IDirect3DVertexDeclaration9* decl = nullptr;
+    D3DVERTEXELEMENT9 e[MAXD3DDECLLENGTH + 1];
+    bool one = SUCCEEDED(d->GetVertexDeclaration(&decl)) && decl && SUCCEEDED(decl->GetDeclaration(e, &elements));
+    if (decl) decl->Release();
+    for (UINT i = 0; i < elements && one; ++i) one = e[i].Stream == 0 || e[i].Stream == 0xff;  // 0xff: the end mark
+    if (!one) return false;
+    SparseMesh m{nullptr, nullptr, start, prims, 0, 0, base};
+    d->GetIndices(&m.ib);
+    d->GetStreamSource(0, &m.vb, &m.offset, &m.stride);
+    bool done = false;
+    if (m.ib && m.vb && m.stride) {
+        std::lock_guard<std::mutex> lock(g_sparse_mutex);
+        auto it = g_sparse.find(m);
+        if (it == g_sparse.end()) it = g_sparse.emplace(m, SparseBuild(d, m)).first;
+        if (it->second) {
+            d->SetStreamSource(0, it->second, 0, m.stride);
+            *hr = d->DrawPrimitive(D3DPT_TRIANGLELIST, 0, prims);
+            d->SetStreamSource(0, m.vb, m.offset, m.stride);
+            done = true;
+        }
+    }
+    if (m.ib) m.ib->Release();
+    if (m.vb) m.vb->Release();
+    return done;
+}
+
 void ForgetShadows(void* object) {
+    SparseForget(object);
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     auto mirror = g_mirrors.find(object);
     if (mirror != g_mirrors.end()) {
@@ -1974,7 +2068,9 @@ template <typename T>
 void BufferUnlock(Ctx* c) {
     auto* b = Host<T>(Arg(c, 0));
     if (!MirrorUnlock(b)) ShadowUnlock(b, 0);
-    Return(c, uint32_t(b->Unlock()), 1);
+    const HRESULT hr = b->Unlock();
+    SparseForget(b);
+    Return(c, uint32_t(hr), 1);
 }
 // ProcessVertices writes the destination buffer on the device's side: its mirror no longer equals it.
 M(IDirect3DDevice9, ProcessVertices) {
