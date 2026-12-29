@@ -2,6 +2,7 @@
 // Steam), the PhysX/APEX loader glue (the real PhysXCore/APEX run as recompiled images), the waveOut/ACM audio imports,
 // small Win32 leftovers, and native replacements of hot game functions (Native_<va>, NATIVE_OVERRIDES in
 // tools/recomp/*.py). Anything not listed here still logs and stops when called (imports.cpp).
+#include "m2_bones.h"
 #include "m2_cull.h"
 #include "m2_octree.h"
 #include <cmath>
@@ -12,6 +13,8 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <chrono>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -585,6 +588,23 @@ extern "C" void Native_016522a0(Ctx* c) {
     native::Return(c, M2CullBoxAll(native::Ptr<float>(native::Arg(c, 0)), native::Ptr<float>(native::Arg(c, 1)),
                                    native::Ptr<float>(native::Arg(c, 2)), int32_t(native::Arg(c, 3))), 0);
 }
+// Skinning matrices and box of a model, and model-space bones of a skeleton (m2_bones.h).
+extern "C" void Native_01463ae0(Ctx* c) {
+    M2UpdateBones(G(0), native::Arg(c, 0), native::Arg(c, 1), uint8_t(native::Arg(c, 2)));
+    native::Return(c, 0, 3);
+}
+extern "C" void Native_00fe73d0(Ctx* c) {
+    const uint32_t self = c->ecx, obj = R32(self + 0x3c), ref = R32(obj + 0xc8);
+    W32(ref + 4, R32(ref + 4) + 1);
+    if (!R32(obj + 0xcc)) native::GuestCallFrom(c, 0x14704f0, {}, obj);  // allocates the pose
+    const uint32_t pose = R32(obj + 0xcc);
+    M2ModelBones(G(0), self, pose);
+    W8(pose + 0x55, 1);
+    const uint32_t refs = R32(ref + 4) - 1;
+    W32(ref + 4, refs);
+    if (!refs) native::GuestCallFrom(c, R32(R32(ref)), {1}, ref);  // its destructor
+    native::Return(c, 0, 0);
+}
 extern "C" void Native_00e72ba0(Ctx* c) {  // cdecl void* memset(void* dst, int v, size_t n)
     const uint32_t dst = native::Arg(c, 0), n = native::Arg(c, 2);
     if (n) memset(native::Ptr<void>(dst), int(native::Arg(c, 1) & 0xff), n);
@@ -653,6 +673,18 @@ extern "C" void Hook_SetEngineOption(Ctx* c) {
     memcpy(&bits, &scaled, 4);
     W32(c->esp + 8, bits);
     native::Log("LOD distance %.2f -> %.2f (lod_distance %d%%)", v, scaled, pct);
+}
+// The game's microsecond clock f_00f38b00. The movie player (f_018dee90) calls it in a tight loop until the movie's next
+// frame is due (esi+0x100 = time of the last frame, ebx:ebp = frame interval): the render thread burned a whole fast core
+// for every movie. Sleep until 0.3 ms before the frame; the loop itself does the rest, so the pace stays the same.
+extern "C" void Hook_GameClock(Ctx* c) {
+    if (R32(c->esp) != 0x018df1f5u) return;
+    double per_us;
+    memcpy(&per_us, G(0x1ab8e30u), 8);
+    const auto r64 = [](uint32_t a) { return int64_t(uint64_t(R32(a + 4)) << 32 | R32(a)); };
+    const double now = double(int64_t(native::PerfCounter()) - r64(0x1ab8e10u)) / per_us;
+    const double left = double(int64_t(uint64_t(c->ebx) << 32 | c->ebp)) - (now - double(r64(c->esi + 0x100)));
+    if (left > 400 && left < 100000) std::this_thread::sleep_for(std::chrono::microseconds(int64_t(left) - 300));
 }
 
 // f_0173db90 (renderer setup, thiscall): `if (device->gpu_count > 1) flags &= ~0x0c` switches off the game's shadow

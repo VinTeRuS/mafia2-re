@@ -12,6 +12,7 @@ INLINE_HELPERS = {0x101e2360: "aullshr", 0x101e2380: "allshl", 0x101e23a0: "chks
 JUMP_TABLES = {}
 NATIVE_ALWAYS = True
 NATIVE_OVERRIDES = {0x101e19c0, 0x101e1ea0}  # memcpy/memmove (Native_<va>, src/native/m2_imports.cpp)
+ICACHE = True  # per-site cache for indirect calls; nothing replaces functions at run time
 TRACE_HOOKS = False  # True: the debug console's `fn` (a check at every function entry)
 
 # NxScene::createCloth(const NxClothDesc&): the game hands it a desc whose globalPose is NaN (see src/native/m2_imports.cpp)

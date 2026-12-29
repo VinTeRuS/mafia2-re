@@ -536,21 +536,23 @@ K(GetTickCount) {
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_start);
     Return(c, uint32_t(double(ms.count()) * TimeScale()));
 }
-K(QueryPerformanceCounter) {
+}  // namespace
+uint64_t PerfCounter() {
 #ifdef __aarch64__
     // The ARM generic timer, read from user space: clock_gettime took 3-4% of the game's busiest threads.
-    {
-        static const uint64_t base = [] { uint64_t v; asm volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }();
-        static const double to_100ns = [] { uint64_t f; asm volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e7 / double(f); }();
-        uint64_t now;
-        asm volatile("mrs %0, cntvct_el0" : "=r"(now));
-        W64(Arg(c, 0), uint64_t(double(now - base) * to_100ns * TimeScale()));
-        Return(c, 1, 1);
-        return;
-    }
-#endif
+    static const uint64_t base = [] { uint64_t v; asm volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }();
+    static const double to_100ns = [] { uint64_t f; asm volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e7 / double(f); }();
+    uint64_t now;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(now));
+    return uint64_t(double(now - base) * to_100ns * TimeScale());
+#else
     auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_start);
-    W64(Arg(c, 0), uint64_t(double(ns.count()) * TimeScale() / 100.0));
+    return uint64_t(double(ns.count()) * TimeScale() / 100.0);
+#endif
+}
+namespace {
+K(QueryPerformanceCounter) {
+    W64(Arg(c, 0), PerfCounter());
     Return(c, 1, 1);
 }
 K(QueryPerformanceFrequency) {

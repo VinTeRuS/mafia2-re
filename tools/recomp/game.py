@@ -16,11 +16,16 @@ INLINE_IMPORTS = {}
 NATIVE_ALWAYS = True
 NATIVE_OVERRIDES = {0x00e73200, 0x00e75b50, 0x00790817,  # memcpy/memmove (Native_<va>, src/native/m2_imports.cpp)
                     0x00e72ba0, 0x00e74a00,  # memset, _ftol2_sse
+                    0x01463ae0, 0x00fe73d0,  # bones and skinning (m2_bones.h, difftest tools/difftest/bones_test.sh)
                     0x01652180, 0x016522a0}  # box vs frustum planes (m2_cull.h, difftest tools/difftest/cull_test.sh)
+# Per-site cache for indirect calls (C++ virtual calls). The host never replaces a recompiled function at run time, so
+# nothing has to bump RecompDispatchEpoch.
+ICACHE = True
 TRACE_HOOKS = False  # True: the debug console's `fn` (a check at every function entry)
 PRE_HOOKS = {0x5d3f80: "Hook_LuaPcall", 0x5a0e70: "Hook_GameTick", 0x58c070: "Hook_GameTick",  # host-side Lua (m2_script.cpp)
              # the video options' setters (profile load and the options menu): forced values from mafia2re.ini (m2_imports.cpp)
              0xb500a0: "Hook_SetAmbientOcclusion", 0xb500d0: "Hook_SetShadowQuality", 0xb50100: "Hook_SetGeometryDetail",
+             0xf38b00: "Hook_GameClock",  # the movie player sleeps between frames instead of spinning (m2_imports.cpp)
              0x173db90: "Hook_RendererSetup",  # one GPU: the game's shadow map cache stays on (m2_imports.cpp)
              0xb43d40: "Hook_SetEngineOption"}  # engine option 0x16 = LOD distance: scaled by lod_distance (m2_imports.cpp)
 # Host versions that can be switched off at run time (the recompiled original stays): m2_octree.h
