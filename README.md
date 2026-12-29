@@ -30,6 +30,10 @@ News of the port (and my other ports) on Telegram: **[t.me/vinterusports](https:
 - Phones whose driver only has Vulkan 1.1 or 1.2 (older Mali, PowerVR) run with DXVK 1.9.2, which the APK also
   carries. A custom Vulkan driver (PanVK for Mali, a Turnip build for Adreno) can be loaded in the gear menu →
   System → GPU driver, as a `.so` or a driver `.zip`.
+  With **Built-in** selected, tap either arrow on that row and choose a compatible ZIP without extracting it.
+  If you saved it to Downloads with [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/en.md), look in the creator’s folder under `Driver Driver`.
+  With **Custom** selected, either arrow **removes the installed copy** and switches back to the built-in driver.
+  The original ZIP stays in place. Restart the game after either change.
 - Known problems: heavy scenes (the city at night, big fights) drop frames; rare 1-2 s freezes on some Mali phones;
   no multiplayer yet.
 
